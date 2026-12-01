@@ -28,12 +28,7 @@
 安装 Xcode Command Line Tools，然后在项目目录运行以下命令。
 
 ```sh
-swift build -c release
-mkdir -p TilePad.app/Contents/{MacOS,Resources}
-cp .build/release/TilePad TilePad.app/Contents/MacOS/
-cp Packaging/Info.plist TilePad.app/Contents/
-cp AppIcon.icns TilePad.app/Contents/Resources/
-codesign --force --sign - TilePad.app
+sh Scripts/package.sh
 open TilePad.app
 ```
 
