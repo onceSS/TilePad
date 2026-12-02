@@ -6,6 +6,7 @@ private struct BlockPlacement {
 }
 
 struct TileBoardView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var state: AppState
 
 
@@ -28,7 +29,6 @@ struct TileBoardView: View {
         let corner: CGFloat = state.windowStyle == "rounded" ? 10 : 0
         return HStack(spacing: 0) {
             AppListView().frame(width: 320)
-            Divider()
             rightBoard.overlay {
                 if state.settingsVisible {
                     ZStack {
@@ -38,10 +38,8 @@ struct TileBoardView: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(TilePalette.canvas)
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1))
         .frame(minWidth: 860, minHeight: 560)
         .onExitCommand { AppDelegate.shared?.hide() }
         .onChange(of: state.columnWidth1) { AppDelegate.shared?.centerWindow() }
@@ -144,7 +142,7 @@ struct TileBoardView: View {
                     .position(x: origin.x + p.frame.width / 2, y: origin.y + p.frame.height / 2)
                     .offset(isDragged ? blockDragTranslation : .zero)
                     .zIndex(isDragged ? 1 : 0)
-                    .animation(isDragged ? nil : .easeInOut(duration: 0.18), value: p.frame.origin)
+                    .animation(isDragged || reduceMotion ? nil : .easeInOut(duration: 0.18), value: p.frame.origin)
             }
             if let did = draggedID,
                let block = state.layout.blocks.first(where: { $0.tiles.contains(where: { $0.id == did }) }),
@@ -223,11 +221,7 @@ struct TileBoardView: View {
     }
 
     private func blockHeader(_ block: Block) -> some View {
-        Image(systemName: "line.3.horizontal")
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: blockHeaderH)
-            .contentShape(Rectangle())
+        BlockGrip()
             .gesture(blockDrag(block))
             .contextMenu {
                 Button("移动到另一列") { state.moveBlock(block.id, toColumn: 1 - block.column) }
@@ -257,14 +251,12 @@ struct TileBoardView: View {
                                   y: CGFloat(row - minRow) * Grid.stride + size.height / 2)
         let flowCenter = CGPoint(x: canvasFlowOrigin.x + localCenter.x, y: canvasFlowOrigin.y + localCenter.y)
         let isDragged = draggedID == tile.id
-        return TileView(tile: tile, size: size, cornerRadius: state.tileCornerRadius)
+        return TileView(tile: tile, size: size, cornerRadius: state.tileCornerRadius, pressed: pressedTileID == tile.id)
             .frame(width: size.width, height: size.height)
             .contextMenu { tileMenu(tile, block: block) }
             .position(localCenter)
             .opacity(isDragged ? 0 : 1)
-            .scaleEffect(pressedTileID == tile.id ? 0.94 : 1.0)
-            .animation(.easeInOut(duration: 0.08), value: pressedTileID == tile.id)
-            .animation(isDragged ? nil : .easeInOut(duration: 0.15), value: localCenter)
+            .animation(isDragged || reduceMotion ? nil : .easeInOut(duration: 0.15), value: localCenter)
             .highPriorityGesture(tileDrag(tile, flowCenter: flowCenter, block: block, hitTest: hitTest))
 
     }
@@ -311,7 +303,6 @@ struct TileBoardView: View {
             ForEach(TileSize.allCases) { s in Button(s.label) { state.setSize(block.id, tile.id, s) } }
         }
         Button("重命名…") { renameTileTarget = tile; renameTileBlockID = block.id; renameTileText = tile.name }
-        Divider()
         Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tile.path)]) }
         Button("移除磁贴", role: .destructive) { state.removeTile(block.id, tile.id) }
     }
@@ -320,7 +311,7 @@ struct TileBoardView: View {
         VStack(spacing: 14) {
             Image(systemName: "square.grid.3x3.fill").font(.system(size: 48)).foregroundStyle(.tertiary)
             Text("还没有磁贴").font(.title3)
-            Text("从左侧拖入应用，或右键选择“固定到磁贴”").foregroundStyle(.secondary)
+            Text("从左侧拖入应用，或右键选择“固定到磁贴”").foregroundStyle(TilePalette.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -331,3 +322,19 @@ struct TileBoardView: View {
     }
 }
 
+
+
+private struct BlockGrip: View {
+    @State private var hovered = false
+
+    var body: some View {
+        Image(systemName: "line.3.horizontal")
+            .foregroundStyle(.secondary)
+            .opacity(hovered ? 1 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: blockHeaderH)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .accessibilityLabel("拖动磁贴分组")
+    }
+}

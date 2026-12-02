@@ -68,7 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.keyEquivalentModifierMask = [.command]
         settingsItem.target = self
         appMenu.addItem(settingsItem)
-        appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "退出 TilePad", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSApp.mainMenu = mainMenu
     }
@@ -146,13 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let screen = NSScreen.main else { return NSSize(width: 1000, height: 700) }
         let visible = screen.visibleFrame
         let leftPanel: CGFloat = 320
-        let divider: CGFloat = 1
         let boardPadding: CGFloat = Grid.boardPadding * 2
         // 两列瀑布流：左列外宽 + 左右间距 + 右列外宽。
         let leftMaxOuter = (CGFloat(AppState.shared.columnWidth1) * Grid.stride - Grid.gap) + Grid.blockPadding
         let rightMaxOuter = (CGFloat(AppState.shared.columnWidth2) * Grid.stride - Grid.gap) + Grid.blockPadding
         let boardFlowW = leftMaxOuter + Grid.blockHGap + rightMaxOuter
-        let width = leftPanel + divider + boardPadding + boardFlowW
+        let width = leftPanel + boardPadding + boardFlowW
         let clampedW = min(width, visible.width - 40)
         // 高度：约 10 格磁贴 + 2 个标题栏 + 内边距（不同分辨率下保持稳定）。
         let tileArea = 10 * Grid.stride - Grid.gap

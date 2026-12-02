@@ -5,6 +5,7 @@ struct TileView: View {
     let tile: Tile
     let size: CGSize
     var cornerRadius: CGFloat = 6
+    var pressed = false
     @State private var hovering = false
 
     var body: some View {
@@ -19,12 +20,14 @@ struct TileView: View {
         }
         .padding(6).frame(width: size.width, height: size.height)
         .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6)))
-        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(hovering ? Color.white.opacity(0.9) : Color(nsColor: .separatorColor).opacity(0.6),
-                          lineWidth: hovering ? 2 : 1))
-        .shadow(color: hovering ? Color.white.opacity(0.6) : Color.black.opacity(0.10),
-                radius: hovering ? 9 : 2, y: 1)
+            .fill(TilePalette.surface))
+        .overlay {
+            if hovering || pressed {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(.white, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .onHover { hovering = $0 }
     }
 }
