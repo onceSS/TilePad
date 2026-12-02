@@ -43,18 +43,19 @@ struct AppListView: View {
                 .accessibilityHidden(state.lettersVisible)
             }
             .overlay {
-                if state.lettersVisible {
-                    lettersPanel(groups: groups, proxy: proxy)
-                        .transition(reduceMotion ? .identity : .opacity)
-                }
+                lettersPanel(groups: groups, proxy: proxy)
+                    .opacity(state.lettersVisible ? 1 : 0)
+                    .allowsHitTesting(state.lettersVisible)
+                    .accessibilityHidden(!state.lettersVisible)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: state.lettersVisible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: state.lettersVisible)
             .clipped()
         }
     }
 
-    /// 字母跳转面板：按键样式与磁贴一致（磁贴底色 + 悬停高亮边），
+    /// 字母跳转面板：按键默认无底色，仅在光标移到时出现高亮边缘；
     /// 没有关闭按钮，点击字母或任意空白处都会退出。
+    /// 打开时字母网格由小放大、关闭时缩小并淡出。
     private func lettersPanel(groups: [(letter: String, apps: [DiscoveredApp])],
                               proxy: ScrollViewProxy) -> some View {
         GeometryReader { geo in
@@ -78,7 +79,7 @@ struct AppListView: View {
                             if hasApps { proxy.scrollTo(letter, anchor: .top) }
                         } label: {
                             Text(letter)
-                                .font(.system(size: min(22, max(14, cellHeight * 0.36)), weight: .semibold))
+                                .font(.system(size: min(22, max(14, cellHeight * 0.36)), weight: .medium))
                         }
                         .buttonStyle(LetterKeyStyle(cornerRadius: state.tileCornerRadius, dimmed: !hasApps))
                         .frame(height: cellHeight)
@@ -87,6 +88,7 @@ struct AppListView: View {
                 }
                 .padding(padding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .scaleEffect(state.lettersVisible ? 1 : 0.92)
             }
         }
     }
@@ -158,7 +160,7 @@ private struct ListRowStyle: ButtonStyle {
     }
 }
 
-/// 字母键：外观与交互和磁贴一致，只有悬停 / 按下时的边缘高亮，不做缩放。
+/// 字母键：默认无底色，只有悬停 / 按下时的边缘高亮，不做缩放。
 private struct LetterKeyStyle: ButtonStyle {
     var cornerRadius: CGFloat = 6
     var dimmed = false
@@ -168,8 +170,6 @@ private struct LetterKeyStyle: ButtonStyle {
         configuration.label
             .opacity(dimmed ? 0.32 : 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(TilePalette.surface))
             .overlay {
                 if hovered || configuration.isPressed {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
