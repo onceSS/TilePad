@@ -8,6 +8,8 @@ final class AppState: ObservableObject {
     @Published var apps: [DiscoveredApp] = []
     @Published var groupedApps: [(letter: String, apps: [DiscoveredApp])] = []
     @Published var settingsVisible = false
+    /// 左侧字母跳转面板是否展开。
+    @Published var lettersVisible = false
     @Published var tileCorner: String = "small" {
         didSet { UserDefaults.standard.set(tileCorner, forKey: "tileCorner") }
     }

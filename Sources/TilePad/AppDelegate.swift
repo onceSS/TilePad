@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "TilePad"
         window.isReleasedWhenClosed = false
         window.isOpaque = true
-        window.backgroundColor = .windowBackgroundColor
+        window.backgroundColor = TilePalette.canvasNSColor
         window.hasShadow = true
         window.isMovableByWindowBackground = false
         window.contentViewController = hosting
@@ -49,6 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenu()
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // 字母面板展开时，Esc 只退出面板，不隐藏窗口。
+            if event.keyCode == 53, AppState.shared.lettersVisible {
+                AppState.shared.lettersVisible = false
+                return nil
+            }
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             if event.modifierFlags.contains(.control) && chars == "," {
                 self.toggleSettings()
@@ -94,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hideWork?.cancel()
         guard let window, window.isVisible, !hiding else { return }
         AppState.shared.settingsVisible = false
+        AppState.shared.lettersVisible = false
         hiding = true
         transition = UUID()
         let token = transition
@@ -135,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.backgroundColor = .clear
         } else {
             window.isOpaque = true
-            window.backgroundColor = .windowBackgroundColor
+            window.backgroundColor = TilePalette.canvasNSColor
         }
         window.hasShadow = true
         window.isMovableByWindowBackground = false

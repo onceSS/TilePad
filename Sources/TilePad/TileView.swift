@@ -24,7 +24,7 @@ struct TileView: View {
         .overlay {
             if hovering || pressed {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(.white, lineWidth: 2)
+                    .strokeBorder(TilePalette.highlight, lineWidth: 2)
                     .allowsHitTesting(false)
             }
         }

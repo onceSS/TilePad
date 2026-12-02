@@ -2,80 +2,91 @@ import SwiftUI
 import AppKit
 
 private let listRowHeight: CGFloat = 44
+private let letterColumns = 4
 
 struct AppListView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leftSearch = ""
-    @State private var showLetters = false
     @FocusState private var searchFocused: Bool
     // MARK: 左侧
     var body: some View {
         let groups = visibleGroups
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(TilePalette.secondaryText)
-                TextField("模糊搜索…", text: $leftSearch)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-            }
-            .padding(12)
-            .onAppear { searchFocused = true }
-            ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    ForEach(groups, id: \.letter) { g in
-                        Section {
-                            ForEach(g.apps) { app in
-                                AppRowView(app: app)
-                            }
-                        } header: { letterHeader(g.letter) }
-                        .id(g.letter)
-                    }
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(TilePalette.secondaryText)
+                    TextField("模糊搜索…", text: $leftSearch)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
                 }
-                .padding(.vertical, 6)
-                .background(OverlayScroller())
-            }
-            .scrollIndicators(.hidden)
-            .scaleEffect(showLetters && !reduceMotion ? 0.93 : 1)
-            .opacity(showLetters ? 0 : 1)
-            .allowsHitTesting(!showLetters)
-            .accessibilityHidden(showLetters)
-            .overlay {
-                if showLetters {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Button { showLetters = false } label: {
-                            Image(systemName: "xmark").frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("关闭字母选择")
-
-                        ScrollView {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                                ForEach(Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init) + ["#"], id: \.self) { letter in
-                                    Button {
-                                        showLetters = false
-                                        proxy.scrollTo(letter, anchor: .top)
-                                    } label: {
-                                        Text(letter).font(.title2.weight(.semibold))
-                                            .frame(maxWidth: .infinity).frame(height: 60)
-                                    }
-                                    .buttonStyle(LetterKeyStyle())
-                                    .disabled(!groups.contains { $0.letter == letter })
+                .padding(12)
+                .onAppear { searchFocused = true }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groups, id: \.letter) { g in
+                            Section {
+                                ForEach(g.apps) { app in
+                                    AppRowView(app: app)
                                 }
-                            }
+                            } header: { letterHeader(g.letter) }
+                            .id(g.letter)
                         }
-                        .scrollIndicators(.hidden)
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(TilePalette.canvas)
-                    .transition(reduceMotion ? .identity : .scale(scale: 1.07).combined(with: .opacity))
-                    .onExitCommand { showLetters = false }
+                    .padding(.vertical, 6)
+                    .background(OverlayScroller())
+                }
+                .scrollIndicators(.hidden)
+                .scaleEffect(state.lettersVisible && !reduceMotion ? 0.93 : 1)
+                .opacity(state.lettersVisible ? 0 : 1)
+                .allowsHitTesting(!state.lettersVisible)
+                .accessibilityHidden(state.lettersVisible)
+            }
+            .overlay {
+                if state.lettersVisible {
+                    lettersPanel(groups: groups, proxy: proxy)
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showLetters)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: state.lettersVisible)
             .clipped()
+        }
+    }
+
+    /// 字母跳转面板：按键样式与磁贴一致（磁贴底色 + 悬停高亮边），
+    /// 没有关闭按钮，点击字母或任意空白处都会退出。
+    private func lettersPanel(groups: [(letter: String, apps: [DiscoveredApp])],
+                              proxy: ScrollViewProxy) -> some View {
+        GeometryReader { geo in
+            let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init) + ["#"]
+            let rows = (letters.count + letterColumns - 1) / letterColumns
+            let spacing: CGFloat = 6
+            let padding: CGFloat = 12
+            let available = geo.size.height - padding * 2 - spacing * CGFloat(rows - 1)
+            let cellHeight = min(64, max(34, available / CGFloat(rows)))
+            ZStack {
+                TilePalette.canvas
+                    .contentShape(Rectangle())
+                    .onTapGesture { state.lettersVisible = false }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing),
+                                         count: letterColumns),
+                          spacing: spacing) {
+                    ForEach(letters, id: \.self) { letter in
+                        let hasApps = groups.contains { $0.letter == letter }
+                        Button {
+                            state.lettersVisible = false
+                            if hasApps { proxy.scrollTo(letter, anchor: .top) }
+                        } label: {
+                            Text(letter)
+                                .font(.system(size: min(22, max(14, cellHeight * 0.36)), weight: .semibold))
+                        }
+                        .buttonStyle(LetterKeyStyle(cornerRadius: state.tileCornerRadius, dimmed: !hasApps))
+                        .frame(height: cellHeight)
+                        .accessibilityLabel(hasApps ? "跳转到 \(letter)" : "\(letter)，没有应用")
+                    }
+                }
+                .padding(padding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
     }
@@ -91,7 +102,7 @@ struct AppListView: View {
     }
 
     private func letterHeader(_ l: String) -> some View {
-        Button { showLetters = true; searchFocused = false } label: {
+        Button { state.lettersVisible = true; searchFocused = false } label: {
             Text(l).font(TilePalette.body.weight(.semibold))
         }
         .buttonStyle(ListRowStyle())
@@ -138,7 +149,7 @@ private struct ListRowStyle: ButtonStyle {
             .contentShape(Rectangle())
             .background {
                 if hovered || configuration.isPressed {
-                    Rectangle().fill(TilePalette.hover)
+                    Rectangle().fill(TilePalette.surface)
                 }
             }
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
@@ -147,20 +158,26 @@ private struct ListRowStyle: ButtonStyle {
     }
 }
 
+/// 字母键：外观与交互和磁贴一致，只有悬停 / 按下时的边缘高亮，不做缩放。
 private struct LetterKeyStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 6
+    var dimmed = false
     @State private var hovered = false
-    @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(enabled ? 1 : 0.3)
-            .contentShape(Rectangle())
+            .opacity(dimmed ? 0.32 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(TilePalette.surface))
             .overlay {
-                if hovered && enabled {
-                    Rectangle().strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.5)
+                if hovered || configuration.isPressed {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(TilePalette.highlight, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
             }
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { hovered = $0 }
     }
 }
