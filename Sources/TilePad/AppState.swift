@@ -4,9 +4,14 @@ import SwiftUI
 final class AppState: ObservableObject {
     static let shared = AppState()
 
+    /// Apps installed within this many days are listed in the "最近添加" section.
+    static let recentDays = 7
+
     @Published var layout: Layout
     @Published var apps: [DiscoveredApp] = []
     @Published var groupedApps: [(letter: String, apps: [DiscoveredApp])] = []
+    /// Newly installed apps, newest first (shown at the top of the sidebar).
+    @Published var recentApps: [DiscoveredApp] = []
     @Published var settingsVisible = false
     /// 左侧字母跳转面板是否展开。
     @Published var lettersVisible = false
@@ -40,7 +45,11 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(appearance, forKey: "appearance"); applyAppearance() }
     }
 
-    private let store = LayoutStore()
+    /// Set while an app row is being dragged from the sidebar (used by the board for a
+    /// live drop preview). Not published: only the drop delegate reads it.
+    var sidebarDragPath: String?
+
+    let store = LayoutStore()
 
     private func clampColumn(_ v: Int) -> Int { min(8, max(4, v)) }
 
@@ -52,23 +61,81 @@ final class AppState: ObservableObject {
         windowStyle = UserDefaults.standard.string(forKey: "windowStyle") ?? "square"
         columnWidth1 = clampColumn(UserDefaults.standard.integer(forKey: "columnWidth1") == 0 ? 6 : UserDefaults.standard.integer(forKey: "columnWidth1"))
         columnWidth2 = clampColumn(UserDefaults.standard.integer(forKey: "columnWidth2") == 0 ? 6 : UserDefaults.standard.integer(forKey: "columnWidth2"))
-        reloadApps()
         clampAllTiles()
-        if layout.blocks.isEmpty && !hadFile { generateDemo() }
+        if layout.blocks.isEmpty && !hadFile { pendingDemo = true }
+        bootstrapApps()
+    }
+
+    // MARK: 应用扫描 / 最近添加
+
+    private var scanning = false
+    private var pendingDemo = false
+
+    /// Load the cached app list for an instant first paint, then refresh in the background.
+    private func bootstrapApps() {
+        if let cached = store.loadCachedApps(), !cached.isEmpty {
+            applyApps(cached, source: "cache")
+        }
+        refreshApps()
     }
 
     /// 后台刷新应用列表；暂时不可访问的应用路径不应导致用户布局被删除。
     func refreshApps() {
         guard !scanning else { return }
         scanning = true
+        let t0 = CFAbsoluteTimeGetCurrent()
         DispatchQueue.global(qos: .userInitiated).async {
             let discovered = AppScanner.scan()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.applyApps(discovered)
                 self.scanning = false
+                let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                TileLog.info("scan", String(format: "scan done count=%d in %.0fms", discovered.count, ms))
+                self.applyApps(discovered, source: "scan")
+                DispatchQueue.global(qos: .utility).async { [store = self.store] in
+                    store.saveCachedApps(discovered)
+                }
             }
         }
+    }
+
+    private func sameAppContent(_ other: [DiscoveredApp]) -> Bool {
+        guard other.count == apps.count else { return false }
+        for (a, b) in zip(apps, other) {
+            if a.id != b.id || a.name != b.name || a.path != b.path || a.bundleID != b.bundleID { return false }
+        }
+        return true
+    }
+
+    private func applyApps(_ discovered: [DiscoveredApp], source: String) {
+        let changed = !sameAppContent(discovered)
+        if changed {
+            apps = discovered
+            let sorted = apps.sorted { Pinyin.string($0.name) < Pinyin.string($1.name) }
+            var dict: [String: [DiscoveredApp]] = [:]
+            for a in sorted { dict[Pinyin.firstLetter(a.name), default: []].append(a) }
+            let letters = dict.keys.sorted { l1, l2 in
+                if l1 == "#" { return false }
+                if l2 == "#" { return true }
+                return l1 < l2
+            }
+            groupedApps = letters.map { ($0, dict[$0]!) }
+            recomputeRecent()
+            TileLog.info("scan", "apps updated source=\(source) count=\(apps.count) groups=\(groupedApps.count) recent=\(recentApps.count)")
+        } else {
+            TileLog.debug("scan", "apps unchanged source=\(source) count=\(discovered.count)")
+        }
+        if pendingDemo, !apps.isEmpty {
+            pendingDemo = false
+            if layout.blocks.isEmpty { generateDemo() }
+        }
+    }
+
+    private func recomputeRecent() {
+        let cutoff = Date().addingTimeInterval(-Double(Self.recentDays) * 24 * 3600)
+        recentApps = apps
+            .filter { $0.installedAt >= cutoff }
+            .sorted { $0.installedAt > $1.installedAt }
     }
 
     /// 磁贴圆角半径（否/小/大）。
@@ -88,37 +155,13 @@ final class AppState: ObservableObject {
         }
     }
 
-    private var scanning = false
-
-    func reloadApps() {
-        applyApps(AppScanner.scan())
-    }
-
-    private func applyApps(_ discovered: [DiscoveredApp]) {
-        apps = discovered
-        let sorted = apps.sorted { Pinyin.string($0.name) < Pinyin.string($1.name) }
-        var dict: [String: [DiscoveredApp]] = [:]
-        for a in sorted { dict[Pinyin.firstLetter(a.name), default: []].append(a) }
-        let letters = dict.keys.sorted { l1, l2 in
-            if l1 == "#" { return false }
-            if l2 == "#" { return true }
-            return l1 < l2
-        }
-        groupedApps = letters.map { ($0, dict[$0]!) }
-    }
-
     // MARK: 分组宽度 / 瀑布流列
 
     func columnWidth(for block: Block) -> Int { block.column == 0 ? columnWidth1 : columnWidth2 }
 
-    /// 组内磁贴最大列 = 该分组所在列的宽度。
-    func maxCol(for size: TileSize, block: Block) -> Int {
-        max(0, columnWidth(for: block) - size.w)
-    }
-
     /// 某分组的近似高度（格），用于瀑布流「哪列更矮放哪列」。
     func blockHeightCells(_ block: Block) -> Int {
-        let b = blockBounds(block)
+        let b = BoardLayout.bounds(block)
         return max(1, b.maxRow - b.minRow)
     }
 
@@ -131,16 +174,11 @@ final class AppState: ObservableObject {
         return h0 <= h1 ? 0 : 1
     }
 
-    /// 把越界磁贴夹紧到各自列宽度内。
+    /// 把越界 / 重叠的磁贴重新整理到各自列宽内。
     private func clampAllTiles() {
         for bi in layout.blocks.indices {
-            let cw = columnWidth(for: layout.blocks[bi])
-            for ti in layout.blocks[bi].tiles.indices {
-                let t = layout.blocks[bi].tiles[ti]
-                let mc = max(0, cw - t.size.w)
-                layout.blocks[bi].tiles[ti].col = min(max(0, t.col), mc)
-            }
-            layout.blocks[bi].tiles = resolveOverlaps(layout.blocks[bi])
+            layout.blocks[bi].tiles = BoardLayout.resolved(layout.blocks[bi].tiles,
+                                                         width: columnWidth(for: layout.blocks[bi]))
         }
     }
 
@@ -149,7 +187,8 @@ final class AppState: ObservableObject {
     func moveBlock(_ blockID: UUID, toColumn: Int) {
         guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
         layout.blocks[i].column = min(max(0, toColumn), 1)
-        clampBlockTiles(layout.blocks[i].id)
+        layout.blocks[i].tiles = BoardLayout.resolved(layout.blocks[i].tiles,
+                                                      width: columnWidth(for: layout.blocks[i]))
         persist()
     }
 
@@ -182,67 +221,35 @@ final class AppState: ObservableObject {
         layout.blocks.removeAll { $0.tiles.isEmpty }
     }
 
-    // MARK: 分组边界
-
-    func blockBounds(_ block: Block) -> (minCol: Int, minRow: Int, maxCol: Int, maxRow: Int) {
-        var minC = 0, minR = 0, maxC = 0, maxR = 0
-        if let t = block.tiles.first {
-            minC = t.col; minR = t.row; maxC = t.col + t.size.w; maxR = t.row + t.size.h
-            for t in block.tiles.dropFirst() {
-                minC = min(minC, t.col); minR = min(minR, t.row)
-                maxC = max(maxC, t.col + t.size.w); maxR = max(maxR, t.row + t.size.h)
-            }
-        }
-        return (min(0, minC), min(0, minR), maxC, maxR)
-    }
-
     // MARK: 磁贴
 
+    /// “固定到磁贴”：附加到更矮一列最后一个分组的**最下面一行**，不留下空白。
     func pin(_ app: DiscoveredApp) {
         guard !onBoardPaths.contains(app.path) else { return }
         let column = shorterColumn()
-        let block = layout.blocks.last { $0.column == column } ?? Block(column: column)
-        let (col, row) = nearestFree(block, size: .medium, col: 0, row: 0, excluding: [])
-        _ = drop(app, in: block.id, column: column, col: col, row: row)
-    }
-
-    @discardableResult
-    func drop(_ app: DiscoveredApp, in id: UUID?, column: Int, col: Int, row: Int) -> Bool {
-        let index = layout.blocks.firstIndex { $0.id == id }
-        var block = index.map { layout.blocks[$0] } ?? Block(column: column)
-        let tile = Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: .medium,
-                        col: min(max(0, col), columnWidth(for: block) - TileSize.medium.w), row: row)
-        block.tiles.removeAll { $0.path == app.path }
-        // Reserve the drop cell first. Move intersecting tiles downward so the canvas origin stays fixed.
-        var placed = block
-        placed.tiles = [tile]
-        for var other in block.tiles.sorted(by: { $0.row < $1.row }) {
-            while !isFree(placed, size: other.size, col: other.col, row: other.row, excluding: []) {
-                other.row += 1
-            }
-            placed.tiles.append(other)
+        if !layout.blocks.contains(where: { $0.column == column }) {
+            layout.blocks.append(Block(column: column))
         }
-        if let index { layout.blocks[index] = placed } else { layout.blocks.append(placed) }
+        guard let i = layout.blocks.lastIndex(where: { $0.column == column }) else { return }
+        let before = BoardLayout.bounds(layout.blocks[i])
+        let tile = Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: .medium, col: 0, row: 0)
+        layout.blocks[i].tiles = BoardLayout.appending(tile, to: layout.blocks[i], width: columnWidth(for: layout.blocks[i]))
+        let after = BoardLayout.bounds(layout.blocks[i])
+        TileLog.info("layout", "pin \"\(app.name)\" -> column=\(column) block=\(layout.blocks[i].id.uuidString.prefix(8)) bottom=\(before.maxRow) -> new tile row=\(after.maxRow - 2) cols=\(after.minCol)...\(after.maxCol)")
         persist()
-        return true
     }
 
     func removeTile(_ blockID: UUID, _ tileID: UUID) {
         guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        layout.blocks[i].tiles.removeAll { $0.id == tileID }
-        layout.blocks[i].tiles = resolveOverlaps(layout.blocks[i])
+        layout.blocks[i].tiles = BoardLayout.removing(tileID, from: layout.blocks[i])
         pruneEmptyBlocks()
         persist()
     }
 
     func setSize(_ blockID: UUID, _ tileID: UUID, _ size: TileSize) {
-        guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }),
-              let j = layout.blocks[i].tiles.firstIndex(where: { $0.id == tileID }) else { return }
-        layout.blocks[i].tiles[j].size = size
-        let cw = columnWidth(for: layout.blocks[i])
-        let mc = max(0, cw - size.w)
-        layout.blocks[i].tiles[j].col = min(max(0, layout.blocks[i].tiles[j].col), mc)
-        layout.blocks[i].tiles = resolveOverlaps(layout.blocks[i])
+        guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        layout.blocks[i].tiles = BoardLayout.resizing(tileID, to: size, in: layout.blocks[i],
+                                                      width: columnWidth(for: layout.blocks[i]))
         persist()
     }
 
@@ -254,38 +261,84 @@ final class AppState: ObservableObject {
         persist()
     }
 
-    /// 组内移动：被拖磁贴占据目标位，其它重叠磁贴就近让位。
-    func moveTile(_ blockID: UUID, _ tileID: UUID, col: Int, row: Int) {
-        guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        let resolved = previewLayout(layout.blocks[i], draggedID: tileID, targetCol: col, targetRow: row)
-        var newTiles: [Tile] = []
-        for (t, c, r) in resolved {
-            var nt = t
-            nt.col = c
-            nt.row = r
-            newTiles.append(nt)
-        }
-        layout.blocks[i].tiles = compact(newTiles)
+    // MARK: 拖拽预览 / 提交
+
+    /// 组内拖动预览：返回带预览位置的完整 blocks（不修改已持久化的 layout）。
+    func previewTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize) -> [Block] {
+        guard let bi = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return layout.blocks }
+        var blocks = layout.blocks
+        blocks[bi].tiles = BoardLayout.previewDrag(blocks[bi], draggedID: tileID,
+                                                   translation: translation,
+                                                   width: columnWidth(for: blocks[bi]))
+        return blocks
+    }
+
+    /// 提交组内拖动：与预览使用完全相同的计算，落点不会跳动。
+    func commitTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize) {
+        guard let bi = layout.blocks.firstIndex(where: { $0.id == blockID }),
+              layout.blocks[bi].tiles.contains(where: { $0.id == tileID }) else { return }
+        let before = layout.blocks[bi].tiles.first { $0.id == tileID }
+        layout.blocks[bi].tiles = BoardLayout.previewDrag(layout.blocks[bi], draggedID: tileID,
+                                                          translation: translation,
+                                                          width: columnWidth(for: layout.blocks[bi]))
+        let after = layout.blocks[bi].tiles.first { $0.id == tileID }
+        TileLog.info("drag", "tile drag committed \"\(before?.name ?? "?")\" (\(before?.col ?? -1),\(before?.row ?? -1)) -> (\(after?.col ?? -1),\(after?.row ?? -1)) in block \(blockID.uuidString.prefix(8))")
         persist()
     }
 
-    /// 跨组移动（可同时改变所在列）。
-    func moveTileToBlock(_ tileID: UUID, from fromBlock: UUID, to toBlock: UUID) {
+    /// 跨组拖动：把磁贴插入到目标分组中光标所在的格子。落点用 flow 坐标表示，
+    /// 内部先移除源磁贴、重新计算布局，再把落点换算到目标分组画布坐标，保证落点准确。
+    func moveTileToBlock(_ tileID: UUID, from fromBlock: UUID, to toBlock: UUID, ghostCenter: CGPoint) {
         guard fromBlock != toBlock,
               let fi = layout.blocks.firstIndex(where: { $0.id == fromBlock }),
-              let ti = layout.blocks.firstIndex(where: { $0.id == toBlock }) else { return }
-        guard let j = layout.blocks[fi].tiles.firstIndex(where: { $0.id == tileID }) else { return }
-        let t = layout.blocks[fi].tiles.remove(at: j)
-        let (c, r) = nearestFree(layout.blocks[ti], size: t.size, col: 0, row: 0, excluding: [])
-        var nt = t
-        nt.col = c; nt.row = r
-        layout.blocks[ti].tiles.append(nt)
-        if layout.blocks[fi].tiles.isEmpty {
-            layout.blocks.remove(at: fi)
-        } else {
-            layout.blocks[fi].tiles = compact(layout.blocks[fi].tiles)
-        }
+              layout.blocks.contains(where: { $0.id == toBlock }) else { return }
+        guard let tile = layout.blocks[fi].tiles.first(where: { $0.id == tileID }) else { return }
+        var blocks = layout.blocks
+        let remaining = BoardLayout.removing(tileID, from: blocks[fi])
+        if remaining.isEmpty { blocks.remove(at: fi) } else { blocks[fi].tiles = remaining }
+        guard let ti = blocks.firstIndex(where: { $0.id == toBlock }) else { return }
+        let (placements, _) = BoardLayout.placements(blocks, columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        guard let p = placements.first(where: { $0.block.id == toBlock }) else { return }
+        let origin = BoardLayout.canvasOrigin(forFlowOrigin: p.frame.origin)
+        let canvasPoint = CGPoint(x: ghostCenter.x - origin.x, y: ghostCenter.y - origin.y)
+        blocks[ti].tiles = BoardLayout.inserting(tile, into: blocks[ti], canvasPoint: canvasPoint,
+                                                 width: columnWidth(for: blocks[ti]))
+        layout.blocks = blocks
+        TileLog.info("drag", "tile moved across blocks \"\(tile.name)\" -> \(toBlock.uuidString.prefix(8)) ghost=(\(Int(ghostCenter.x)),\(Int(ghostCenter.y)))")
         persist()
+    }
+
+    /// 侧边栏拖入：实时预览。`blockID == nil` 表示在目标列末尾新建一个分组。
+    func previewInsertion(_ app: DiscoveredApp, into blockID: UUID?, newBlockID: UUID, column: Int,
+                          canvasPoint: CGPoint, tileID: UUID) -> [Block] {
+        guard !onBoardPaths.contains(app.path) else { return layout.blocks }
+        var blocks = layout.blocks
+        let tile = Tile(id: tileID, name: app.name, path: app.path, bundleID: app.bundleID,
+                        size: .medium, col: 0, row: 0)
+        if let bid = blockID, let i = blocks.firstIndex(where: { $0.id == bid }) {
+            blocks[i].tiles = BoardLayout.inserting(tile, into: blocks[i], canvasPoint: canvasPoint,
+                                                    width: columnWidth(for: blocks[i]))
+        } else {
+            var b = Block(id: newBlockID, column: min(max(0, column), 1))
+            b.tiles = [tile]
+            let insertAt = blocks.lastIndex(where: { $0.column == b.column }).map { $0 + 1 } ?? blocks.count
+            blocks.insert(b, at: insertAt)
+        }
+        return blocks
+    }
+
+    /// 提交侧边栏拖入。返回是否实际插入了磁贴。
+    @discardableResult
+    func commitInsertion(_ app: DiscoveredApp, into blockID: UUID?, newBlockID: UUID, column: Int,
+                         canvasPoint: CGPoint, tileID: UUID) -> Bool {
+        guard !onBoardPaths.contains(app.path) else { return false }
+        let blocks = previewInsertion(app, into: blockID, newBlockID: newBlockID, column: column,
+                                      canvasPoint: canvasPoint, tileID: tileID)
+        guard blocks != layout.blocks else { return false }
+        layout.blocks = blocks
+        TileLog.info("drop", "sidebar app dropped \"\(app.name)\" block=\(blockID?.uuidString.prefix(8) ?? "new") column=\(column) canvasPoint=(\(Int(canvasPoint.x)),\(Int(canvasPoint.y)))")
+        persist()
+        return true
     }
 
     func launch(_ tile: Tile) { NSWorkspace.shared.open(URL(fileURLWithPath: tile.path)) }
@@ -299,25 +352,8 @@ final class AppState: ObservableObject {
 
     private func clampBlockTiles(_ blockID: UUID) {
         guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        let cw = columnWidth(for: layout.blocks[i])
-        for ti in layout.blocks[i].tiles.indices {
-            let t = layout.blocks[i].tiles[ti]
-            let mc = max(0, cw - t.size.w)
-            layout.blocks[i].tiles[ti].col = min(max(0, t.col), mc)
-        }
-        layout.blocks[i].tiles = resolveOverlaps(layout.blocks[i])
-    }
-
-    /// 尺寸或列宽变化后按原顺序放置，确保磁贴不会覆盖彼此。
-    private func resolveOverlaps(_ block: Block) -> [Tile] {
-        var placed = Block(column: block.column)
-        for var tile in block.tiles {
-            let position = nearestFree(placed, size: tile.size, col: tile.col, row: tile.row, excluding: [])
-            tile.col = position.0
-            tile.row = position.1
-            placed.tiles.append(tile)
-        }
-        return placed.tiles
+        layout.blocks[i].tiles = BoardLayout.resolved(layout.blocks[i].tiles,
+                                                      width: columnWidth(for: layout.blocks[i]))
     }
 
     func generateDemo() {
@@ -343,16 +379,17 @@ final class AppState: ObservableObject {
             guard let app = apps.first(where: { $0.bundleID == s.0 }), !used.contains(app.path) else { continue }
             used.insert(app.path)
             let bi = blockFor(s.2)
-            let (c, r) = nearestFree(blocks[bi], size: s.1, col: 0, row: 0, excluding: [])
-            blocks[bi].tiles.append(Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: s.1, col: c, row: r))
+            blocks[bi].tiles.append(Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: s.1))
         }
         if used.count < 10 {
             let bi = blockFor("其他")
             for app in apps where !used.contains(app.path) && used.count < 16 {
                 used.insert(app.path)
-                let (c, r) = nearestFree(blocks[bi], size: .medium, col: 0, row: 0, excluding: [])
-                blocks[bi].tiles.append(Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: .medium, col: c, row: r))
+                blocks[bi].tiles.append(Tile(name: app.name, path: app.path, bundleID: app.bundleID, size: .medium))
             }
+        }
+        for bi in blocks.indices {
+            blocks[bi].tiles = BoardLayout.resolved(blocks[bi].tiles, width: columnWidth(for: blocks[bi]))
         }
         layout.blocks = blocks
         persist()

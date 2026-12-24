@@ -1,13 +1,14 @@
 import AppKit
 
 /// 扫描到的一个可启动应用。
-struct DiscoveredApp: Identifiable, Hashable {
+struct DiscoveredApp: Identifiable, Hashable, Codable {
     let id: String          // 用 .app 路径作为唯一标识
     let name: String
     let path: String
     let bundleID: String
+    /// 安装时间（bundle 创建时间 / 加入 Applications 目录的时间），用于“最近添加”。
+    var installedAt: Date
 
-    static func == (lhs: DiscoveredApp, rhs: DiscoveredApp) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
 }
@@ -34,7 +35,11 @@ enum AppScanner {
             let bundle = Bundle(url: appURL)
             let bundleID = bundle?.bundleIdentifier ?? ""
             let name = displayName(of: bundle, fallback: appURL.deletingPathExtension().lastPathComponent)
-            results.append(DiscoveredApp(id: path, name: name, path: path, bundleID: bundleID))
+            let values = try? appURL.resourceValues(forKeys: [.creationDateKey, .addedToDirectoryDateKey])
+            let created = values?.creationDate ?? .distantPast
+            let added = values?.addedToDirectoryDate ?? .distantPast
+            let installedAt = max(created, added)
+            results.append(DiscoveredApp(id: path, name: name, path: path, bundleID: bundleID, installedAt: installedAt))
         }
 
         func walk(_ url: URL, depth: Int) {

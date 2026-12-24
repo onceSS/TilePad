@@ -63,15 +63,22 @@ struct Layout: Codable {
 }
 
 final class LayoutStore {
+    let directory: URL
     private(set) var fileURL: URL
 
     init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = base.appendingPathComponent("TilePad", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        fileURL = dir.appendingPathComponent("layout.json")
+        if let override = ProcessInfo.processInfo.environment["TILEPAD_DATA_DIR"], !override.isEmpty {
+            directory = URL(fileURLWithPath: override, isDirectory: true)
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            directory = base.appendingPathComponent("TilePad", isDirectory: true)
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        fileURL = directory.appendingPathComponent("layout.json")
     }
+
+    var appsCacheURL: URL { directory.appendingPathComponent("apps-cache.json") }
 
     func load() -> Layout {
         guard let data = try? Data(contentsOf: fileURL),
@@ -82,5 +89,16 @@ final class LayoutStore {
     func save(_ layout: Layout) {
         do { try JSONEncoder().encode(layout).write(to: fileURL, options: .atomic) }
         catch { NSLog("TilePad: save failed: \(error)") }
+    }
+
+    /// Last known app list (with install dates) so the sidebar can paint instantly at launch.
+    func loadCachedApps() -> [DiscoveredApp]? {
+        guard let data = try? Data(contentsOf: appsCacheURL) else { return nil }
+        return try? JSONDecoder().decode([DiscoveredApp].self, from: data)
+    }
+
+    func saveCachedApps(_ apps: [DiscoveredApp]) {
+        do { try JSONEncoder().encode(apps).write(to: appsCacheURL, options: .atomic) }
+        catch { NSLog("TilePad: app cache save failed: \(error)") }
     }
 }
