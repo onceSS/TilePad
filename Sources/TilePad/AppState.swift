@@ -184,14 +184,6 @@ final class AppState: ObservableObject {
 
     // MARK: 分组
 
-    func moveBlock(_ blockID: UUID, toColumn: Int) {
-        guard let i = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        layout.blocks[i].column = min(max(0, toColumn), 1)
-        layout.blocks[i].tiles = BoardLayout.resolved(layout.blocks[i].tiles,
-                                                      width: columnWidth(for: layout.blocks[i]))
-        persist()
-    }
-
     /// 预览：把指定分组插入到目标列的第 index 个位置（用于拖拽实时预览）。
     func previewBlocksInsert(_ blockID: UUID, targetColumn: Int, targetIndex: Int) -> [Block] {
         var blocks = layout.blocks

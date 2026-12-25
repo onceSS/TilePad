@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Root of the main window: sidebar + tile board.
 ///
@@ -8,15 +9,21 @@ import SwiftUI
 struct TileBoardView: View {
     @EnvironmentObject var state: AppState
     @State private var sidebarDrag = SidebarDragModel()
+    // Same trick as the sidebar drag model: held with @State (not @StateObject) so the
+    // root does not subscribe; only BoardDragGhosts observes it.
+    @State private var boardDragOverlay = BoardDragOverlayModel()
 
     var body: some View {
         let corner: CGFloat = state.windowStyle == "rounded" ? 10 : 0
         HStack(spacing: 0) {
             AppListView(sidebarDrag: sidebarDrag).frame(width: 320)
-            BoardPane(sidebarDrag: sidebarDrag)
+            BoardPane(sidebarDrag: sidebarDrag, boardDragOverlay: boardDragOverlay)
         }
         .overlay(alignment: .topLeading) {
-            SidebarDragGhost(model: sidebarDrag)
+            ZStack(alignment: .topLeading) {
+                SidebarDragGhost(model: sidebarDrag)
+                BoardDragGhosts(model: boardDragOverlay)
+            }
         }
         .coordinateSpace(name: "root")
         .background(TilePalette.canvas)
@@ -31,6 +38,7 @@ struct TileBoardView: View {
 /// The right-hand tile board. Observes the sidebar drag to show a live insertion preview.
 struct BoardPane: View {
     @ObservedObject var sidebarDrag: SidebarDragModel
+    let boardDragOverlay: BoardDragOverlayModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var state: AppState
 
@@ -43,9 +51,8 @@ struct BoardPane: View {
     @State private var draggedBlockID: UUID?
     @State private var blockDragTranslation: CGSize = .zero
 
-    @State private var renameTileTarget: Tile?
-    @State private var renameTileBlockID: UUID?
-    @State private var renameTileText = ""
+    /// Flow (board content) origin in root coordinates: sidebar 320 + board padding.
+    private let boardOriginInRoot = CGPoint(x: 320 + Grid.boardPadding, y: Grid.boardPadding)
 
     var body: some View {
         rightBoard
@@ -57,17 +64,6 @@ struct BoardPane: View {
                     }
                 }
             }
-            .alert("重命名磁贴", isPresented: showRenameTile) {
-                TextField("应用名称", text: $renameTileText)
-                Button("确定") {
-                    if let t = renameTileTarget, let bid = renameTileBlockID { state.renameTile(bid, t.id, renameTileText) }
-                }
-                Button("取消", role: .cancel) {}
-            }
-    }
-
-    private var showRenameTile: Binding<Bool> {
-        Binding(get: { renameTileTarget != nil }, set: { if !$0 { renameTileTarget = nil } })
     }
 
     // MARK: 右侧
@@ -137,10 +133,6 @@ struct BoardPane: View {
         let (placements, previewH) = BoardLayout.placements(blocks,
                                                             columnWidth1: state.columnWidth1,
                                                             columnWidth2: state.columnWidth2)
-        let (startPlacements, _) = BoardLayout.placements(state.layout.blocks,
-                                                          columnWidth1: state.columnWidth1,
-                                                          columnWidth2: state.columnWidth2)
-        let startPos = startPlacements.first { $0.block.id == draggedBlockID }?.frame.origin ?? .zero
         let totalH = max(previewH, viewport)
 
         // Which group is highlighted as the drop destination, and is a tile being dragged
@@ -163,27 +155,14 @@ struct BoardPane: View {
         return ZStack(alignment: .topLeading) {
             ForEach(placements, id: \.block.id) { p in
                 let isDragged = p.block.id == draggedBlockID
-                let origin = isDragged ? startPos : p.frame.origin
-                blockSection(p.block, flowOrigin: origin, isDropTarget: p.block.id == highlightedBlockID,
+                // The dragged group is drawn by the root-level BoardDragGhosts layer so it
+                // floats above the sidebar instead of being clipped to the board.
+                blockSection(p.block, flowOrigin: p.frame.origin, isDropTarget: p.block.id == highlightedBlockID,
                              isCrossBlockDrag: isCrossBlockDrag)
                     .frame(width: p.frame.width, height: p.frame.height, alignment: .topLeading)
-                    .position(x: origin.x + p.frame.width / 2, y: origin.y + p.frame.height / 2)
-                    .offset(isDragged ? blockDragTranslation : .zero)
-                    .zIndex(isDragged ? 1 : 0)
-                    .animation(isDragged || reduceMotion ? nil : .easeInOut(duration: 0.18), value: p.frame)
-            }
-            if let did = draggedID,
-               let block = state.layout.blocks.first(where: { $0.tiles.contains(where: { $0.id == did }) }),
-               let tile = block.tiles.first(where: { $0.id == did }) {
-                let size = BoardLayout.tileSize(tile.size)
-                TileView(tile: tile, size: size, cornerRadius: state.tileCornerRadius)
-                    .frame(width: size.width, height: size.height)
-                    .scaleEffect(1.04)
-                    .shadow(color: Color.black.opacity(0.28), radius: 16, x: 0, y: 9)
-                    .position(x: dragGhostCenter.x + dragTranslation.width,
-                              y: dragGhostCenter.y + dragTranslation.height)
-                    .zIndex(100)
-                    .allowsHitTesting(false)
+                    .position(x: p.frame.origin.x + p.frame.width / 2, y: p.frame.origin.y + p.frame.height / 2)
+                    .opacity(isDragged ? 0 : 1)
+                    .animation(isDragged || reduceMotion ? nil : .easeInOut(duration: 0.28), value: p.frame)
             }
         }
         .frame(width: width, height: max(totalH, viewport), alignment: .topLeading)
@@ -232,9 +211,6 @@ struct BoardPane: View {
     private func blockHeader(_ block: Block) -> some View {
         BlockGrip()
             .gesture(blockDrag(block))
-            .contextMenu {
-                Button("移动到另一列") { state.moveBlock(block.id, toColumn: 1 - block.column) }
-            }
     }
 
     private func blockDrag(_ block: Block) -> some Gesture {
@@ -242,6 +218,17 @@ struct BoardPane: View {
             .onChanged { v in
                 if draggedBlockID == nil { draggedBlockID = block.id }
                 blockDragTranslation = v.translation
+                // Show the group ghost above the whole window (including the sidebar).
+                let (places, _) = BoardLayout.placements(state.layout.blocks,
+                                                         columnWidth1: state.columnWidth1,
+                                                         columnWidth2: state.columnWidth2)
+                if let p = places.first(where: { $0.block.id == block.id }) {
+                    let origin = CGPoint(x: p.frame.origin.x + v.translation.width + boardOriginInRoot.x,
+                                         y: p.frame.origin.y + v.translation.height + boardOriginInRoot.y)
+                    let next = BlockDragOverlay(block: block, origin: origin,
+                                                tileCornerRadius: state.tileCornerRadius)
+                    if boardDragOverlay.block != next { boardDragOverlay.block = next }
+                }
             }
             .onEnded { _ in
                 if draggedBlockID == block.id {
@@ -250,6 +237,7 @@ struct BoardPane: View {
                 }
                 draggedBlockID = nil
                 blockDragTranslation = .zero
+                boardDragOverlay.block = nil
             }
     }
 
@@ -278,7 +266,7 @@ struct BoardPane: View {
         .contextMenu { tileMenu(tile, block: block) }
         .position(localCenter)
         .animation(isDragged || isPlaceholder || reduceMotion ? nil
-                   : .spring(response: 0.3, dampingFraction: 0.82), value: localCenter)
+                   : .spring(response: 0.42, dampingFraction: 0.86), value: localCenter)
         .allowsHitTesting(!isPlaceholder)
         .highPriorityGesture(tileDrag(tile, flowCenter: flowCenter, block: block))
     }
@@ -300,8 +288,14 @@ struct BoardPane: View {
                     draggedID = tile.id
                     dragBlockID = block.id
                     dragGhostCenter = flowCenter
+                    publishTileGhost(tile, centerFlow: CGPoint(x: flowCenter.x + v.translation.width,
+                                                               y: flowCenter.y + v.translation.height))
                 }
-                if draggedID == tile.id { dragTranslation = v.translation }
+                if draggedID == tile.id {
+                    dragTranslation = v.translation
+                    publishTileGhost(tile, centerFlow: CGPoint(x: dragGhostCenter.x + v.translation.width,
+                                                               y: dragGhostCenter.y + v.translation.height))
+                }
             }
             .onEnded { _ in
                 if draggedID == tile.id {
@@ -313,6 +307,7 @@ struct BoardPane: View {
                     draggedID = nil
                     dragBlockID = nil
                     dragTranslation = .zero
+                    boardDragOverlay.tile = nil
                     // The same deterministic preview function is used to commit, so a
                     // within-group or cross-group drop lands exactly where the preview
                     // showed it (no jump on release).
@@ -327,12 +322,40 @@ struct BoardPane: View {
             }
     }
 
+    /// Mirrors the dragged tile into the root-level ghost layer (above the sidebar).
+    private func publishTileGhost(_ tile: Tile, centerFlow: CGPoint) {
+        let center = CGPoint(x: centerFlow.x + boardOriginInRoot.x, y: centerFlow.y + boardOriginInRoot.y)
+        let next = TileDragOverlay(tile: tile, center: center, cornerRadius: state.tileCornerRadius)
+        if boardDragOverlay.tile != next { boardDragOverlay.tile = next }
+    }
+
+    /// Renames a tile with a native alert that shows the app's own icon.
+    private func beginRename(_ tile: Tile, block: Block) {
+        let alert = NSAlert()
+        alert.messageText = "重命名磁贴"
+        alert.informativeText = "输入新的名称"
+        alert.alertStyle = .informational
+        alert.icon = IconCache.icon(for: tile.path)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = tile.name
+        field.placeholderString = "应用名称"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = field
+        DispatchQueue.main.async { field.selectText(nil) }
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            state.renameTile(block.id, tile.id, field.stringValue)
+        }
+    }
+
     @ViewBuilder
     private func tileMenu(_ tile: Tile, block: Block) -> some View {
         Menu("更改大小") {
             ForEach(TileSize.allCases) { s in Button(s.label) { state.setSize(block.id, tile.id, s) } }
         }
-        Button("重命名…") { renameTileTarget = tile; renameTileBlockID = block.id; renameTileText = tile.name }
+        Button("重命名…") { beginRename(tile, block: block) }
         Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tile.path)]) }
         Button("移除磁贴", role: .destructive) { state.removeTile(block.id, tile.id) }
     }
@@ -356,7 +379,7 @@ private struct BlockGrip: View {
         Image(systemName: "line.3.horizontal")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
-            .opacity(hovered ? 1 : 0.38)
+            .opacity(hovered ? 1 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: blockHeaderH)
             .contentShape(Rectangle())
