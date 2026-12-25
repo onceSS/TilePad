@@ -16,6 +16,10 @@ enum TileSize: String, Codable, CaseIterable, Identifiable {
 
 /// 一块磁贴。用分组内的 (col, row) 自由定位，允许负值（向左/上扩展）。
 struct Tile: Identifiable, Codable, Equatable {
+    /// Sentinel id for the "landing slot" placeholder shown in a target group while a
+    /// tile from another group is dragged over it. Never persisted.
+    static let previewPlaceholderID = UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!
+
     var id: UUID
     var name: String
     var path: String

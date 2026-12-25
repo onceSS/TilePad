@@ -14,11 +14,15 @@ import SwiftUI
 /// momentum are fully handled by AppKit.
 struct SidebarScroller: NSViewRepresentable {
     var onOffsetChange: (CGFloat) -> Void = { _ in }
+    /// Height of the pinned section header that overlays the top of the scroll view.
+    /// The thumb starts below it so its top can never be hidden behind the header.
+    var topInset: CGFloat = 0
 
     func makeNSView(context: Context) -> Anchor { Anchor() }
 
     func updateNSView(_ view: Anchor, context: Context) {
         view.onOffsetChange = onOffsetChange
+        view.topInset = topInset
         view.notifyOffsetSoon()
     }
 
@@ -51,6 +55,7 @@ struct SidebarScroller: NSViewRepresentable {
 
     final class Anchor: NSView {
         var onOffsetChange: (CGFloat) -> Void = { _ in }
+        var topInset: CGFloat = 0
 
         private weak var scroll: NSScrollView?
         private weak var document: NSView?
@@ -199,7 +204,16 @@ struct SidebarScroller: NSViewRepresentable {
             }
 
             let clipFrame = clip.frame
-            let track = clipFrame.insetBy(dx: 0, dy: 4)
+            var track = clipFrame.insetBy(dx: 0, dy: 4)
+            // The pinned section header overlays the top `topInset` points of the
+            // scroll view; start the thumb below it so its top stays visible.
+            let inset = min(max(0, topInset), track.height)
+            track.origin.y += inset
+            track.size.height -= inset
+            guard track.height > 0 else {
+                hideThumb()
+                return
+            }
             let width: CGFloat = 5
             let minHeight: CGFloat = 28
             let height = min(track.height, max(minHeight, track.height * viewportH / contentH))

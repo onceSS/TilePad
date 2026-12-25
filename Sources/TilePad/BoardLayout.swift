@@ -237,21 +237,26 @@ enum BoardLayout {
         return (min(max(c, 0), max(0, width - size.w)), max(0, r))
     }
 
+    /// Drops a new tile into a block at an explicit target cell. Existing tiles that are
+    /// in the way flow right / down. An empty block always starts at (0, 0).
+    static func inserting(_ tile: Tile, into block: Block, col: Int, row: Int, width: Int) -> [Tile] {
+        let rest = normalized(block.tiles)
+        var d = tile
+        d.col = min(max(0, col), max(0, width - tile.size.w))
+        d.row = max(0, row)
+        guard !rest.isEmpty else {
+            d.col = 0
+            d.row = 0
+            return [d]
+        }
+        return reflow(rest: rest, dragged: d, width: width)
+    }
+
     /// Drops a new tile (from the sidebar) into a block at a canvas point, centring the
     /// tile on the pointer. Existing tiles that are in the way flow right / down.
     static func inserting(_ tile: Tile, into block: Block, canvasPoint: CGPoint, width: Int) -> [Tile] {
-        let rest = normalized(block.tiles)
-        guard !rest.isEmpty else {
-            var t = tile
-            t.col = 0
-            t.row = 0
-            return [t]
-        }
         let cell = targetCell(centeredAt: canvasPoint, size: tile.size, width: width)
-        var d = tile
-        d.col = cell.col
-        d.row = cell.row
-        return reflow(rest: rest, dragged: d, width: width)
+        return inserting(tile, into: block, col: cell.col, row: cell.row, width: width)
     }
 
     /// Appends a tile below the current bottom-most row (used by “固定到磁贴”).
@@ -291,4 +296,104 @@ enum BoardLayout {
         }
         return reflow(rest: rest, dragged: d, width: width)
     }
+
+    // MARK: Dragging a tile between groups
+
+    /// Which block would receive the dragged tile? The source block keeps the tile unless
+    /// the ghost's centre is over another block (hit-tested against the persisted layout,
+    /// so the target doesn't flicker while the preview pushes groups around).
+    static func tileDragTarget(_ blocks: [Block], sourceBlockID: UUID, ghostCenter: CGPoint,
+                               columnWidth1: Int, columnWidth2: Int) -> UUID {
+        let (places, _) = placements(blocks, columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        if let hit = places.first(where: { $0.block.id != sourceBlockID && $0.frame.contains(ghostCenter) }) {
+            return hit.block.id
+        }
+        return sourceBlockID
+    }
+
+    /// Full live preview for a tile drag, including cross-group moves.
+    ///
+    /// - Same block: the tile snaps to the ghost's top-left and other tiles make room
+    ///   (swap-first, then push right/down; the block grows downwards as needed).
+    /// - Other block: the source block is left untouched (the dragged tile's view must
+    ///   keep its identity so the active drag gesture survives — it is rendered as an
+    ///   invisible anchor by the board). The tile's landing slot is inserted into the
+    ///   target block as a placeholder (`Tile.previewPlaceholderID` at the ghost's
+    ///   top-left cell), pushing that group's tiles right/down. Every group is
+    ///   re-placed from the result, so groups below follow immediately.
+    ///
+    /// Deterministic: `commitTileDrag` performs the final move with the final ghost centre.
+    static func previewTileDrag(_ blocks: [Block], tileID: UUID, placeholderID: UUID,
+                                from sourceBlockID: UUID, translation: CGSize, ghostCenter: CGPoint,
+                                columnWidth1: Int, columnWidth2: Int) -> [Block] {
+        guard let si = blocks.firstIndex(where: { $0.id == sourceBlockID }),
+              let tile = blocks[si].tiles.first(where: { $0.id == tileID }) else { return blocks }
+        let targetID = tileDragTarget(blocks, sourceBlockID: sourceBlockID, ghostCenter: ghostCenter,
+                                      columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        if targetID == sourceBlockID {
+            var out = blocks
+            let width = out[si].column == 0 ? columnWidth1 : columnWidth2
+            out[si].tiles = previewDrag(out[si], draggedID: tileID, translation: translation, width: width)
+            return out
+        }
+
+        // Cross-group: keep the source block exactly as-is (the dragged tile stays in
+        // its ForEach so the gesture keeps running), and insert a placeholder into the
+        // target block at the ghost's top-left cell.
+        guard let ti = blocks.firstIndex(where: { $0.id == targetID }) else { return blocks }
+        let size = tileSize(tile.size)
+        let ghostTop = CGPoint(x: ghostCenter.x - size.width / 2, y: ghostCenter.y - size.height / 2)
+        let targetWidth = blocks[ti].column == 0 ? columnWidth1 : columnWidth2
+        let placeholder = Tile(id: placeholderID, name: tile.name, path: tile.path,
+                               bundleID: tile.bundleID, size: tile.size)
+        // Target block's frame in the persisted layout (source is unchanged in preview).
+        let (places, _) = placements(blocks, columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        guard let targetPlacement = places.first(where: { $0.block.id == targetID }) else { return blocks }
+        let origin = canvasOrigin(forFlowOrigin: targetPlacement.frame.origin)
+        let relCol = Int(((ghostTop.x - origin.x) / Grid.stride).rounded())
+        let relRow = Int(((ghostTop.y - origin.y) / Grid.stride).rounded())
+        var out = blocks
+        out[ti].tiles = inserting(placeholder, into: out[ti], col: relCol, row: relRow, width: targetWidth)
+        return out
+    }
+
+    /// Final move for a tile drag. Same-block: identical to the preview. Cross-group:
+    /// the tile actually leaves the source block (which shrinks / reflows) and is inserted
+    /// into the target block at the cell nearest the ghost's top-left.
+    static func commitTileDrag(_ blocks: [Block], tileID: UUID, from sourceBlockID: UUID,
+                               translation: CGSize, ghostCenter: CGPoint,
+                               columnWidth1: Int, columnWidth2: Int) -> [Block] {
+        guard let si = blocks.firstIndex(where: { $0.id == sourceBlockID }),
+              let tile = blocks[si].tiles.first(where: { $0.id == tileID }) else { return blocks }
+        let targetID = tileDragTarget(blocks, sourceBlockID: sourceBlockID, ghostCenter: ghostCenter,
+                                      columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        if targetID == sourceBlockID {
+            var out = blocks
+            let width = out[si].column == 0 ? columnWidth1 : columnWidth2
+            out[si].tiles = previewDrag(out[si], draggedID: tileID, translation: translation, width: width)
+            return out
+        }
+
+        var out = blocks
+        let remainder = removing(tileID, from: out[si])
+        if remainder.isEmpty {
+            out.remove(at: si)
+        } else {
+            out[si].tiles = remainder
+        }
+        guard let ti = out.firstIndex(where: { $0.id == targetID }) else { return out }
+        let size = tileSize(tile.size)
+        let ghostTop = CGPoint(x: ghostCenter.x - size.width / 2, y: ghostCenter.y - size.height / 2)
+        // Use the post-removal placements so the tile lands near the ghost even if the
+        // source block above the target became shorter.
+        let (places, _) = placements(out, columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        guard let targetPlacement = places.first(where: { $0.block.id == targetID }) else { return out }
+        let origin = canvasOrigin(forFlowOrigin: targetPlacement.frame.origin)
+        let relCol = Int(((ghostTop.x - origin.x) / Grid.stride).rounded())
+        let relRow = Int(((ghostTop.y - origin.y) / Grid.stride).rounded())
+        let targetWidth = out[ti].column == 0 ? columnWidth1 : columnWidth2
+        out[ti].tiles = inserting(tile, into: out[ti], col: relCol, row: relRow, width: targetWidth)
+        return out
+    }
+
 }

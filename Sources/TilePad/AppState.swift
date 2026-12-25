@@ -263,49 +263,90 @@ final class AppState: ObservableObject {
 
     // MARK: 拖拽预览 / 提交
 
-    /// 组内拖动预览：返回带预览位置的完整 blocks（不修改已持久化的 layout）。
-    func previewTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize) -> [Block] {
-        guard let bi = layout.blocks.firstIndex(where: { $0.id == blockID }) else { return layout.blocks }
-        var blocks = layout.blocks
-        blocks[bi].tiles = BoardLayout.previewDrag(blocks[bi], draggedID: tileID,
-                                                   translation: translation,
-                                                   width: columnWidth(for: blocks[bi]))
-        return blocks
+    /// 拖动预览（含跨组）：返回带预览位置的完整 blocks（不修改已持久化的 layout）。
+    /// 同一分组内 → previewDrag；落在其它分组上 → 从源分组取出并插入目标分组。
+    func previewTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize, ghostCenter: CGPoint) -> [Block] {
+        BoardLayout.previewTileDrag(layout.blocks, tileID: tileID, placeholderID: Tile.previewPlaceholderID,
+                                    from: blockID, translation: translation, ghostCenter: ghostCenter,
+                                    columnWidth1: columnWidth1, columnWidth2: columnWidth2)
     }
 
-    /// 提交组内拖动：与预览使用完全相同的计算，落点不会跳动。
-    func commitTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize) {
-        guard let bi = layout.blocks.firstIndex(where: { $0.id == blockID }),
-              layout.blocks[bi].tiles.contains(where: { $0.id == tileID }) else { return }
-        let before = layout.blocks[bi].tiles.first { $0.id == tileID }
-        layout.blocks[bi].tiles = BoardLayout.previewDrag(layout.blocks[bi], draggedID: tileID,
-                                                          translation: translation,
-                                                          width: columnWidth(for: layout.blocks[bi]))
-        let after = layout.blocks[bi].tiles.first { $0.id == tileID }
-        TileLog.info("drag", "tile drag committed \"\(before?.name ?? "?")\" (\(before?.col ?? -1),\(before?.row ?? -1)) -> (\(after?.col ?? -1),\(after?.row ?? -1)) in block \(blockID.uuidString.prefix(8))")
-        persist()
+    /// 目标分组（与 previewTileDrag 的判定完全一致）。
+    func tileDragTarget(ghostCenter: CGPoint, sourceBlockID: UUID) -> UUID {
+        BoardLayout.tileDragTarget(layout.blocks, sourceBlockID: sourceBlockID, ghostCenter: ghostCenter,
+                                   columnWidth1: columnWidth1, columnWidth2: columnWidth2)
     }
 
-    /// 跨组拖动：把磁贴插入到目标分组中光标所在的格子。落点用 flow 坐标表示，
-    /// 内部先移除源磁贴、重新计算布局，再把落点换算到目标分组画布坐标，保证落点准确。
-    func moveTileToBlock(_ tileID: UUID, from fromBlock: UUID, to toBlock: UUID, ghostCenter: CGPoint) {
-        guard fromBlock != toBlock,
-              let fi = layout.blocks.firstIndex(where: { $0.id == fromBlock }),
-              layout.blocks.contains(where: { $0.id == toBlock }) else { return }
-        guard let tile = layout.blocks[fi].tiles.first(where: { $0.id == tileID }) else { return }
-        var blocks = layout.blocks
-        let remaining = BoardLayout.removing(tileID, from: blocks[fi])
-        if remaining.isEmpty { blocks.remove(at: fi) } else { blocks[fi].tiles = remaining }
-        guard let ti = blocks.firstIndex(where: { $0.id == toBlock }) else { return }
-        let (placements, _) = BoardLayout.placements(blocks, columnWidth1: columnWidth1, columnWidth2: columnWidth2)
-        guard let p = placements.first(where: { $0.block.id == toBlock }) else { return }
-        let origin = BoardLayout.canvasOrigin(forFlowOrigin: p.frame.origin)
-        let canvasPoint = CGPoint(x: ghostCenter.x - origin.x, y: ghostCenter.y - origin.y)
-        blocks[ti].tiles = BoardLayout.inserting(tile, into: blocks[ti], canvasPoint: canvasPoint,
-                                                 width: columnWidth(for: blocks[ti]))
+    /// 提交拖动：与预览使用完全相同的计算，落点不会跳动（组内 / 跨组统一）。
+    func commitTileDrag(tileID: UUID, from blockID: UUID, translation: CGSize, ghostCenter: CGPoint) {
+        guard let beforeBlock = layout.blocks.first(where: { $0.id == blockID }),
+              let before = beforeBlock.tiles.first(where: { $0.id == tileID }) else { return }
+        let target = tileDragTarget(ghostCenter: ghostCenter, sourceBlockID: blockID)
+        let blocks = BoardLayout.commitTileDrag(layout.blocks, tileID: tileID, from: blockID,
+                                                translation: translation, ghostCenter: ghostCenter,
+                                                columnWidth1: columnWidth1, columnWidth2: columnWidth2)
+        guard blocks != layout.blocks else { return }
         layout.blocks = blocks
-        TileLog.info("drag", "tile moved across blocks \"\(tile.name)\" -> \(toBlock.uuidString.prefix(8)) ghost=(\(Int(ghostCenter.x)),\(Int(ghostCenter.y)))")
+        let afterBlock = layout.blocks.first { $0.tiles.contains { $0.id == tileID } }
+        let after = afterBlock?.tiles.first { $0.id == tileID }
+        TileLog.info("drag", "tile \"\(before.name)\" (\(before.col),\(before.row)) -> block \(afterBlock?.id.uuidString.prefix(8) ?? "?") (\(after?.col ?? -1),\(after?.row ?? -1)); target=\(target.uuidString.prefix(8))")
         persist()
+    }
+
+    // MARK: 侧边栏拖入
+
+    /// 把 root 坐标（窗口内容左上角为原点）换算成落点；不在磁贴区域内返回 nil。
+    func sidebarDropTarget(rootLocation: CGPoint) -> SidebarDropTarget? {
+        guard rootLocation.x >= 320 else { return nil }
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }),
+           let size = win.contentView?.bounds.size {
+            guard rootLocation.x <= size.width, rootLocation.y >= 0, rootLocation.y <= size.height else { return nil }
+        }
+        let point = CGPoint(x: rootLocation.x - 320 - Grid.boardPadding,
+                            y: rootLocation.y - Grid.boardPadding)
+        return sidebarDropTarget(flowPoint: point)
+    }
+
+    private func sidebarDropTarget(flowPoint point: CGPoint) -> SidebarDropTarget {
+        let cw1 = columnWidth1, cw2 = columnWidth2
+        let leftMaxOuter = (CGFloat(cw1) * Grid.stride - Grid.gap) + Grid.blockPadding
+        let rightX = leftMaxOuter + Grid.blockHGap
+        let column = point.x >= rightX - Grid.blockHGap / 2 ? 1 : 0
+        let (placements, _) = BoardLayout.placements(layout.blocks, columnWidth1: cw1, columnWidth2: cw2)
+        let candidates = placements.filter { $0.block.column == column }
+
+        if let hit = candidates.first(where: { $0.frame.contains(point) }) {
+            let origin = BoardLayout.canvasOrigin(forFlowOrigin: hit.frame.origin)
+            return SidebarDropTarget(blockID: hit.block.id, column: column,
+                                     canvasPoint: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        }
+        if let last = candidates.last, point.y > last.frame.maxY {
+            // Empty space below a column: create a new group at the bottom of that column.
+            return SidebarDropTarget(blockID: nil, column: column, canvasPoint: .zero)
+        }
+        if let nearest = candidates.min(by: { verticalDistance($0.frame, point.y) < verticalDistance($1.frame, point.y) }) {
+            let origin = BoardLayout.canvasOrigin(forFlowOrigin: nearest.frame.origin)
+            return SidebarDropTarget(blockID: nearest.block.id, column: column,
+                                     canvasPoint: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        }
+        return SidebarDropTarget(blockID: nil, column: column, canvasPoint: .zero)
+    }
+
+    private func verticalDistance(_ frame: CGRect, _ y: CGFloat) -> CGFloat {
+        if y < frame.minY { return frame.minY - y }
+        if y > frame.maxY { return y - frame.maxY }
+        return 0
+    }
+
+    /// 提交侧边栏拖入（由侧栏行手势在 onEnded 调用）。
+    func commitSidebarDrag(_ drag: SidebarDrag) {
+        guard let target = sidebarDropTarget(rootLocation: drag.location) else {
+            TileLog.info("drop", "sidebar drag of \"\(drag.app.name)\" cancelled outside board")
+            return
+        }
+        guard !onBoardPaths.contains(drag.app.path) else { return }
+        _ = commitInsertion(drag.app, into: target.blockID, newBlockID: drag.newBlockID,
+                            column: target.column, canvasPoint: target.canvasPoint, tileID: drag.tileID)
     }
 
     /// 侧边栏拖入：实时预览。`blockID == nil` 表示在目标列末尾新建一个分组。

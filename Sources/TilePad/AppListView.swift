@@ -74,6 +74,7 @@ private struct SidebarPinnedHeader: View {
 }
 
 struct AppListView: View {
+    let sidebarDrag: SidebarDragModel
     @EnvironmentObject var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leftSearch = ""
@@ -114,7 +115,8 @@ struct AppListView: View {
                                 .id(section.title)
                             }
                             ForEach(section.apps) { app in
-                                AppRowView(app: app, detail: section.isRecent ? recentDetail(app) : nil)
+                                AppRowView(app: app, detail: section.isRecent ? recentDetail(app) : nil,
+                                           sidebarDrag: sidebarDrag)
                             }
                         }
                     }
@@ -125,7 +127,7 @@ struct AppListView: View {
                             pinModel.sectionID = id
                             TileLog.debug("sidebar", "scroll offset=\(Int(offset)) pinned=\(id ?? "nil")")
                         }
-                    }))
+                    }, topInset: listRowHeight))
                 }
                 .scrollIndicators(.never)
                 .scaleEffect(state.lettersVisible && !reduceMotion ? 0.93 : 1)
@@ -242,35 +244,65 @@ struct AppListView: View {
 struct AppRowView: View {
     let app: DiscoveredApp
     var detail: String? = nil
+    let sidebarDrag: SidebarDragModel
     @EnvironmentObject var state: AppState
+    @State private var hovered = false
+    @State private var dragging = false
 
     var body: some View {
-        Button {
-            AppDelegate.shared?.hide()
-            state.launchApp(app)
-        } label: {
-            HStack(spacing: 10) {
-                Image(nsImage: IconCache.icon(for: app.path)).resizable().frame(width: 30, height: 30)
-                Text(app.name).font(TilePalette.body).lineLimit(1)
-                if let detail {
-                    Spacer(minLength: 8)
-                    Text(detail).font(.caption).foregroundStyle(TilePalette.secondaryText).lineLimit(1)
-                }
+        HStack(spacing: 10) {
+            Image(nsImage: IconCache.icon(for: app.path)).resizable().frame(width: 30, height: 30)
+            Text(app.name).font(TilePalette.body).lineLimit(1)
+            if let detail {
+                Spacer(minLength: 8)
+                Text(detail).font(.caption).foregroundStyle(TilePalette.secondaryText).lineLimit(1)
             }
         }
-        .buttonStyle(ListRowStyle())
-        .onDrag {
-            state.sidebarDragPath = app.path
-            return NSItemProvider(object: app.path as NSString)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: listRowHeight)
+        .contentShape(Rectangle())
+        .background {
+            if hovered || dragging {
+                Rectangle().fill(TilePalette.surface)
+            }
         }
+        .opacity(dragging ? 0.5 : 1)
+        .onHover { hovered = $0 }
+        .padding(.horizontal, 8)
+        // A plain row with gestures instead of a Button: .onDrag / .draggable on a
+        // Button inside a ScrollView never started a drag session on macOS 14. A
+        // DragGesture is reliable here and lets the board show a live preview.
+        .onTapGesture { launch() }
+        .gesture(dragGesture)
         .contextMenu {
             Button("固定到磁贴") { state.pin(app) }
                 .disabled(state.onBoardPaths.contains(app.path))
             Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.path)]) }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { launch() }
+    }
+
+    private func launch() {
+        AppDelegate.shared?.hide()
+        state.launchApp(app)
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("root"))
+            .onChanged { value in
+                if !dragging { dragging = true }
+                sidebarDrag.update(app: app, location: value.location)
+            }
+            .onEnded { value in
+                dragging = false
+                let finished = sidebarDrag.finish(app: app, location: value.location)
+                if let finished { state.commitSidebarDrag(finished) }
+            }
     }
 }
-
 
 private struct ListRowStyle: ButtonStyle {
     @State private var hovered = false
@@ -314,3 +346,4 @@ private struct LetterKeyStyle: ButtonStyle {
             .onHover { hovered = $0 }
     }
 }
+

@@ -1,46 +1,36 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Live preview of an app being dragged from the sidebar over the board.
-private struct BoardDropPreview: Equatable {
-    /// Path of the dragged app (from `AppState.sidebarDragPath`).
-    let path: String
-    /// Existing block the drop would land in; `nil` means a new block at the end of `column`.
-    let blockID: UUID?
-    /// Stable identity for a not-yet-existing block, so the preview doesn't flicker.
-    let newBlockID: UUID
-    let column: Int
-    /// Drop point in the target block's canvas coordinates.
-    let canvasPoint: CGPoint
-    /// Stable identity for the previewed tile; reused when the drop is committed.
-    let tileID: UUID
-}
+/// Root of the main window: sidebar + tile board.
+///
+/// The sidebar drag model is deliberately held with `@State` (not `@StateObject`) so the
+/// root does not subscribe to it: pointer movement only invalidates `BoardPane` and the
+/// floating `SidebarDragGhost`, never the eager sidebar list.
+struct TileBoardView: View {
+    @EnvironmentObject var state: AppState
+    @State private var sidebarDrag = SidebarDragModel()
 
-private struct DropTarget {
-    let blockID: UUID?
-    let column: Int
-    let canvasPoint: CGPoint
-}
-
-private struct BoardDropDelegate: DropDelegate {
-    let onUpdate: (CGPoint) -> DropProposal?
-    let onExit: () -> Void
-    let onPerform: (CGPoint, [NSItemProvider]) -> Bool
-
-    func validateDrop(info: DropInfo) -> Bool { true }
-
-    func dropEntered(info: DropInfo) { _ = onUpdate(info.location) }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? { onUpdate(info.location) }
-
-    func dropExited(info: DropInfo) { onExit() }
-
-    func performDrop(info: DropInfo) -> Bool {
-        onPerform(info.location, info.itemProviders(for: [.plainText, .utf8PlainText]))
+    var body: some View {
+        let corner: CGFloat = state.windowStyle == "rounded" ? 10 : 0
+        HStack(spacing: 0) {
+            AppListView(sidebarDrag: sidebarDrag).frame(width: 320)
+            BoardPane(sidebarDrag: sidebarDrag)
+        }
+        .overlay(alignment: .topLeading) {
+            SidebarDragGhost(model: sidebarDrag)
+        }
+        .coordinateSpace(name: "root")
+        .background(TilePalette.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .frame(minWidth: 860, minHeight: 560)
+        .onExitCommand { AppDelegate.shared?.hide() }
+        .onChange(of: state.columnWidth1) { AppDelegate.shared?.centerWindow() }
+        .onChange(of: state.columnWidth2) { AppDelegate.shared?.centerWindow() }
     }
 }
 
-struct TileBoardView: View {
+/// The right-hand tile board. Observes the sidebar drag to show a live insertion preview.
+struct BoardPane: View {
+    @ObservedObject var sidebarDrag: SidebarDragModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var state: AppState
 
@@ -53,17 +43,13 @@ struct TileBoardView: View {
     @State private var draggedBlockID: UUID?
     @State private var blockDragTranslation: CGSize = .zero
 
-    @State private var dropPreview: BoardDropPreview?
-
     @State private var renameTileTarget: Tile?
     @State private var renameTileBlockID: UUID?
     @State private var renameTileText = ""
 
     var body: some View {
-        let corner: CGFloat = state.windowStyle == "rounded" ? 10 : 0
-        return HStack(spacing: 0) {
-            AppListView().frame(width: 320)
-            rightBoard.overlay {
+        rightBoard
+            .overlay {
                 if state.settingsVisible {
                     ZStack {
                         Color.black.opacity(0.12).onTapGesture { state.settingsVisible = false }
@@ -71,20 +57,13 @@ struct TileBoardView: View {
                     }
                 }
             }
-        }
-        .background(TilePalette.canvas)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .frame(minWidth: 860, minHeight: 560)
-        .onExitCommand { AppDelegate.shared?.hide() }
-        .onChange(of: state.columnWidth1) { AppDelegate.shared?.centerWindow() }
-        .onChange(of: state.columnWidth2) { AppDelegate.shared?.centerWindow() }
-        .alert("重命名磁贴", isPresented: showRenameTile) {
-            TextField("应用名称", text: $renameTileText)
-            Button("确定") {
-                if let t = renameTileTarget, let bid = renameTileBlockID { state.renameTile(bid, t.id, renameTileText) }
+            .alert("重命名磁贴", isPresented: showRenameTile) {
+                TextField("应用名称", text: $renameTileText)
+                Button("确定") {
+                    if let t = renameTileTarget, let bid = renameTileBlockID { state.renameTile(bid, t.id, renameTileText) }
+                }
+                Button("取消", role: .cancel) {}
             }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     private var showRenameTile: Binding<Bool> {
@@ -100,7 +79,7 @@ struct TileBoardView: View {
                           viewport: geo.size.height - Grid.boardPadding * 2)
             }
             .overlay {
-                if state.layout.blocks.isEmpty && dropPreview == nil {
+                if state.layout.blocks.isEmpty && sidebarDrag.drag == nil {
                     emptyHint.allowsHitTesting(false)
                 }
             }
@@ -110,18 +89,28 @@ struct TileBoardView: View {
     // MARK: 全局预览布局
 
     /// The blocks that should currently be drawn: either the persisted layout or a live
-    /// preview of a tile drag, a group drag or an app being dragged in from the sidebar.
+    /// preview of a tile drag (within or across groups), a group drag, or an app being
+    /// dragged in from the sidebar.
+    /// Sidebar drag target, or nil when the pointer is outside the board or the app is
+    /// already pinned (dragging a pinned app from the sidebar is a no-op).
+    private func sidebarTarget() -> SidebarDropTarget? {
+        guard let drag = sidebarDrag.drag, !state.onBoardPaths.contains(drag.app.path) else { return nil }
+        return state.sidebarDropTarget(rootLocation: drag.location)
+    }
+
     private func previewBlocks() -> [Block] {
+        if let drag = sidebarDrag.drag, let target = sidebarTarget() {
+            return state.previewInsertion(drag.app, into: target.blockID, newBlockID: drag.newBlockID,
+                                          column: target.column, canvasPoint: target.canvasPoint, tileID: drag.tileID)
+        }
         if let bid = draggedBlockID {
             let (col, idx) = blockTarget(blockID: bid, translation: blockDragTranslation)
             return state.previewBlocksInsert(bid, targetColumn: col, targetIndex: idx)
         }
         if let tid = draggedID, let bid = dragBlockID {
-            return state.previewTileDrag(tileID: tid, from: bid, translation: dragTranslation)
-        }
-        if let dp = dropPreview, let app = state.apps.first(where: { $0.path == dp.path }) {
-            return state.previewInsertion(app, into: dp.blockID, newBlockID: dp.newBlockID,
-                                          column: dp.column, canvasPoint: dp.canvasPoint, tileID: dp.tileID)
+            let ghostCenter = CGPoint(x: dragGhostCenter.x + dragTranslation.width,
+                                      y: dragGhostCenter.y + dragTranslation.height)
+            return state.previewTileDrag(tileID: tid, from: bid, translation: dragTranslation, ghostCenter: ghostCenter)
         }
         return state.layout.blocks
     }
@@ -154,12 +143,29 @@ struct TileBoardView: View {
         let startPos = startPlacements.first { $0.block.id == draggedBlockID }?.frame.origin ?? .zero
         let totalH = max(previewH, viewport)
 
+        // Which group is highlighted as the drop destination, and is a tile being dragged
+        // over a *different* group (so its old slot in the source block stays invisible)?
+        var highlightedBlockID: UUID?
+        var tileCrossTargetID: UUID?
+        if let drag = sidebarDrag.drag, let target = sidebarTarget() {
+            highlightedBlockID = target.blockID ?? drag.newBlockID
+        } else if let tid = draggedID, let bid = dragBlockID, draggedTile(tid) != nil {
+            let ghostCenter = CGPoint(x: dragGhostCenter.x + dragTranslation.width,
+                                      y: dragGhostCenter.y + dragTranslation.height)
+            let target = state.tileDragTarget(ghostCenter: ghostCenter, sourceBlockID: bid)
+            if target != bid {
+                highlightedBlockID = target
+                tileCrossTargetID = target
+            }
+        }
+        let isCrossBlockDrag = tileCrossTargetID != nil
+
         return ZStack(alignment: .topLeading) {
             ForEach(placements, id: \.block.id) { p in
                 let isDragged = p.block.id == draggedBlockID
                 let origin = isDragged ? startPos : p.frame.origin
-                let isDropTarget = isDropTarget(p.block.id)
-                blockSection(p.block, flowOrigin: origin, isDropTarget: isDropTarget)
+                blockSection(p.block, flowOrigin: origin, isDropTarget: p.block.id == highlightedBlockID,
+                             isCrossBlockDrag: isCrossBlockDrag)
                     .frame(width: p.frame.width, height: p.frame.height, alignment: .topLeading)
                     .position(x: origin.x + p.frame.width / 2, y: origin.y + p.frame.height / 2)
                     .offset(isDragged ? blockDragTranslation : .zero)
@@ -182,113 +188,21 @@ struct TileBoardView: View {
         }
         .frame(width: width, height: max(totalH, viewport), alignment: .topLeading)
         .contentShape(Rectangle())
-        .onDrop(of: [.plainText, .utf8PlainText], delegate: BoardDropDelegate(
-            onUpdate: { point in handleDropUpdate(at: point) },
-            onExit: { if dropPreview != nil { dropPreview = nil } },
-            onPerform: { point, providers in handleDropPerform(at: point, providers: providers) }
-        ))
         .coordinateSpace(name: "flow")
         .padding(Grid.boardPadding)
     }
 
-    private func isDropTarget(_ blockID: UUID) -> Bool {
-        guard let dp = dropPreview else { return false }
-        if let bid = dp.blockID { return bid == blockID }
-        return dp.newBlockID == blockID
-    }
-
-    // MARK: 侧边栏拖入
-
-    private func dropTarget(for point: CGPoint, blocks: [Block]) -> DropTarget {
-        let cw1 = state.columnWidth1, cw2 = state.columnWidth2
-        let leftMaxOuter = (CGFloat(cw1) * Grid.stride - Grid.gap) + Grid.blockPadding
-        let rightX = leftMaxOuter + Grid.blockHGap
-        let column = point.x >= rightX - Grid.blockHGap / 2 ? 1 : 0
-        let (placements, _) = BoardLayout.placements(blocks, columnWidth1: cw1, columnWidth2: cw2)
-        let candidates = placements.filter { $0.block.column == column }
-
-        if let hit = candidates.first(where: { $0.frame.contains(point) }) {
-            let origin = BoardLayout.canvasOrigin(forFlowOrigin: hit.frame.origin)
-            return DropTarget(blockID: hit.block.id, column: column,
-                              canvasPoint: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+    private func draggedTile(_ id: UUID) -> Tile? {
+        for b in state.layout.blocks {
+            if let t = b.tiles.first(where: { $0.id == id }) { return t }
         }
-        if let last = candidates.last, point.y > last.frame.maxY {
-            // Empty space below a column: create a new group at the bottom of that column.
-            return DropTarget(blockID: nil, column: column, canvasPoint: .zero)
-        }
-        if let nearest = candidates.min(by: { verticalDistance($0.frame, point.y) < verticalDistance($1.frame, point.y) }) {
-            let origin = BoardLayout.canvasOrigin(forFlowOrigin: nearest.frame.origin)
-            return DropTarget(blockID: nearest.block.id, column: column,
-                              canvasPoint: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
-        }
-        return DropTarget(blockID: nil, column: column, canvasPoint: .zero)
-    }
-
-    private func verticalDistance(_ frame: CGRect, _ y: CGFloat) -> CGFloat {
-        if y < frame.minY { return frame.minY - y }
-        if y > frame.maxY { return y - frame.maxY }
-        return 0
-    }
-
-    private func handleDropUpdate(at point: CGPoint) -> DropProposal? {
-        let path = state.sidebarDragPath
-        // Only preview known sidebar apps. The app can also already be on the board, in
-        // which case the drop is a no-op; and for other drag payloads (plain text from
-        // elsewhere) we wait for performDrop to resolve the actual item.
-        if let path, state.apps.contains(where: { $0.path == path }), !state.onBoardPaths.contains(path) {
-            // fall through to preview
-        } else {
-            if dropPreview != nil { dropPreview = nil }
-            return DropProposal(operation: .copy)
-        }
-        let target = dropTarget(for: point, blocks: state.layout.blocks)
-        let resolvedPath = path ?? ""
-        let sameDrag = dropPreview?.path == resolvedPath
-        let tileID = sameDrag ? (dropPreview?.tileID ?? UUID()) : UUID()
-        let newBlockID = sameDrag ? (dropPreview?.newBlockID ?? UUID()) : UUID()
-        let next = BoardDropPreview(path: resolvedPath, blockID: target.blockID, newBlockID: newBlockID,
-                                    column: target.column, canvasPoint: target.canvasPoint, tileID: tileID)
-        if dropPreview != next {
-            dropPreview = next
-            TileLog.debug("drop", "hover point=(\(Int(point.x)),\(Int(point.y))) block=\(target.blockID?.uuidString.prefix(8) ?? "new") column=\(target.column) canvas=(\(Int(target.canvasPoint.x)),\(Int(target.canvasPoint.y)))")
-        }
-        return DropProposal(operation: .copy)
-    }
-
-    private func handleDropPerform(at point: CGPoint, providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else {
-            dropPreview = nil
-            return false
-        }
-        let preview = dropPreview
-        let fallbackTileID = UUID()
-        let fallbackBlockID = UUID()
-        provider.loadObject(ofClass: NSString.self) { object, _ in
-            DispatchQueue.main.async {
-                guard let path = object as? String,
-                      let app = state.apps.first(where: { $0.path == path }) else {
-                    TileLog.info("drop", "performDrop: could not resolve dropped item")
-                    dropPreview = nil
-                    state.sidebarDragPath = nil
-                    return
-                }
-                let target = dropTarget(for: point, blocks: state.layout.blocks)
-                let tileID = preview?.tileID ?? fallbackTileID
-                let newBlockID = preview?.newBlockID ?? fallbackBlockID
-                let inserted = state.commitInsertion(app, into: target.blockID, newBlockID: newBlockID,
-                                                     column: target.column, canvasPoint: target.canvasPoint,
-                                                     tileID: tileID)
-                TileLog.info("drop", "performDrop \"\(app.name)\" at (\(Int(point.x)),\(Int(point.y))) block=\(target.blockID?.uuidString.prefix(8) ?? "new") inserted=\(inserted)")
-                dropPreview = nil
-                state.sidebarDragPath = nil
-            }
-        }
-        return true
+        return nil
     }
 
     // MARK: 分组视图
 
-    private func blockSection(_ block: Block, flowOrigin: CGPoint, isDropTarget: Bool) -> some View {
+    private func blockSection(_ block: Block, flowOrigin: CGPoint, isDropTarget: Bool,
+                              isCrossBlockDrag: Bool) -> some View {
         let b = BoardLayout.bounds(block)
         let canvasW = max(CGFloat(b.maxCol - b.minCol) * Grid.stride - Grid.gap, Grid.cell)
         let canvasH = max(CGFloat(b.maxRow - b.minRow) * Grid.stride - Grid.gap, Grid.cell)
@@ -300,7 +214,7 @@ struct TileBoardView: View {
             ZStack(alignment: .topLeading) {
                 ForEach(block.tiles.sorted(by: BoardLayout.readingOrder), id: \.id) { tile in
                     tileNode(tile, minCol: b.minCol, minRow: b.minRow, block: block,
-                             canvasFlowOrigin: canvasFlowOrigin)
+                             canvasFlowOrigin: canvasFlowOrigin, isCrossBlockDrag: isCrossBlockDrag)
                 }
             }
             .frame(width: canvasW, height: canvasH, alignment: .topLeading)
@@ -340,37 +254,41 @@ struct TileBoardView: View {
     }
 
     private func tileNode(_ tile: Tile, minCol: Int, minRow: Int, block: Block,
-                          canvasFlowOrigin: CGPoint) -> some View {
+                          canvasFlowOrigin: CGPoint, isCrossBlockDrag: Bool) -> some View {
         let size = BoardLayout.tileSize(tile.size)
         let localCenter = CGPoint(x: CGFloat(tile.col - minCol) * Grid.stride + size.width / 2,
                                   y: CGFloat(tile.row - minRow) * Grid.stride + size.height / 2)
         let flowCenter = CGPoint(x: canvasFlowOrigin.x + localCenter.x, y: canvasFlowOrigin.y + localCenter.y)
         let isDragged = draggedID == tile.id
+        let isPlaceholder = tile.id == Tile.previewPlaceholderID
         return ZStack {
-            if isDragged {
-                // The dragged tile's slot in the preview: a quiet outline showing where
-                // it will land, while the real tile follows the pointer as a ghost.
-                RoundedRectangle(cornerRadius: state.tileCornerRadius, style: .continuous)
-                    .fill(TilePalette.surface.opacity(0.55))
-                    .overlay(RoundedRectangle(cornerRadius: state.tileCornerRadius, style: .continuous)
-                        .strokeBorder(TilePalette.highlight, lineWidth: 2))
-                    .allowsHitTesting(false)
+            if isDragged && isCrossBlockDrag {
+                // Cross-group drag: the tile has left its old slot. Its view stays here
+                // (invisible) so the active DragGesture keeps its identity.
+                Color.clear
+            } else if isDragged || isPlaceholder {
+                // Landing slot: a quiet outline showing where the tile will end up.
+                placeholderSlot
             } else {
                 TileView(tile: tile, size: size, cornerRadius: state.tileCornerRadius, pressed: pressedTileID == tile.id)
             }
         }
         .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
         .contextMenu { tileMenu(tile, block: block) }
         .position(localCenter)
-        .animation(isDragged || reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: localCenter)
+        .animation(isDragged || isPlaceholder || reduceMotion ? nil
+                   : .spring(response: 0.3, dampingFraction: 0.82), value: localCenter)
+        .allowsHitTesting(!isPlaceholder)
         .highPriorityGesture(tileDrag(tile, flowCenter: flowCenter, block: block))
     }
 
-    private func hitTestBlock(at point: CGPoint, blocks: [Block]) -> UUID? {
-        let (placements, _) = BoardLayout.placements(blocks,
-                                                     columnWidth1: state.columnWidth1,
-                                                     columnWidth2: state.columnWidth2)
-        return placements.first { $0.frame.contains(point) }?.block.id
+    private var placeholderSlot: some View {
+        RoundedRectangle(cornerRadius: state.tileCornerRadius, style: .continuous)
+            .fill(TilePalette.surface.opacity(0.55))
+            .overlay(RoundedRectangle(cornerRadius: state.tileCornerRadius, style: .continuous)
+                .strokeBorder(TilePalette.highlight, lineWidth: 2))
+            .allowsHitTesting(false)
     }
 
     private func tileDrag(_ tile: Tile, flowCenter: CGPoint, block: Block) -> some Gesture {
@@ -391,16 +309,15 @@ struct TileBoardView: View {
                     let translation = dragTranslation
                     let ghostEnd = CGPoint(x: dragGhostCenter.x + translation.width,
                                            y: dragGhostCenter.y + translation.height)
-                    let preview = state.previewTileDrag(tileID: tile.id, from: block.id, translation: translation)
-                    let targetBlock = hitTestBlock(at: ghostEnd, blocks: preview)
+                    let sourceBlockID = dragBlockID ?? block.id
                     draggedID = nil
                     dragBlockID = nil
                     dragTranslation = .zero
-                    if let targetBlock, targetBlock != block.id {
-                        state.moveTileToBlock(tile.id, from: block.id, to: targetBlock, ghostCenter: ghostEnd)
-                    } else {
-                        state.commitTileDrag(tileID: tile.id, from: block.id, translation: translation)
-                    }
+                    // The same deterministic preview function is used to commit, so a
+                    // within-group or cross-group drop lands exactly where the preview
+                    // showed it (no jump on release).
+                    state.commitTileDrag(tileID: tile.id, from: sourceBlockID,
+                                         translation: translation, ghostCenter: ghostEnd)
                 } else {
                     pressedTileID = tile.id
                     AppDelegate.shared?.hide()

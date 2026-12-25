@@ -157,5 +157,73 @@ for (bi, b) in fuzzBlocks.enumerated() {
     }
 }
 
+// 10. cross-group tile drag: target selection, live preview (placeholder) and commit
+func noOverlapAll(_ blocks: [Block]) -> Bool { blocks.allSatisfy { noOverlap($0.tiles) } }
+func assertBlockInvariants(_ blocks: [Block], _ label: String, line: Int = #line) {
+    check(noOverlapAll(blocks), "\(label): tiles overlap", line: line)
+    for b in blocks where !b.tiles.isEmpty {
+        let bd = BoardLayout.bounds(b)
+        check(bd.minCol == 0 && bd.minRow == 0, "\(label): block not normalized \(bd)", line: line)
+        check(b.tiles.allSatisfy { $0.col >= 0 && $0.col + $0.size.w <= 6 && $0.row >= 0 }, "\(label): out of width", line: line)
+    }
+}
+let left = makeBlock([tile("A", .medium, 0, 0), tile("B", .small, 0, 2), tile("C", .small, 1, 2)])
+let right = makeBlock([tile("D", .medium, 0, 0), tile("E", .small, 2, 0)], column: 1)
+let lower = makeBlock([tile("F", .medium, 0, 0), tile("G", .small, 2, 0)])
+let trio = [left, right, lower]
+let sourceA = left.tiles.first { $0.name == "A" }!
+let pid = Tile.previewPlaceholderID
+let cw = (6, 6)
+
+// ghost centre over the right-hand group -> target is the right group
+let rightGhost = CGPoint(x: 546, y: 96)
+check(BoardLayout.tileDragTarget(trio, sourceBlockID: left.id, ghostCenter: rightGhost, columnWidth1: cw.0, columnWidth2: cw.1) == right.id,
+      "ghost over right block targets right")
+let pRight = BoardLayout.previewTileDrag(trio, tileID: sourceA.id, placeholderID: pid, from: left.id,
+                                         translation: .zero, ghostCenter: rightGhost, columnWidth1: cw.0, columnWidth2: cw.1)
+assertBlockInvariants(pRight, "cross preview")
+check(pos(pRight[0].tiles)["A"] == "0,0", "cross preview keeps source block untouched so the gesture anchor stays: \(pos(pRight[0].tiles))")
+check(pRight[1].tiles.contains { $0.id == pid }, "target group shows the landing placeholder")
+check(!pRight[1].tiles.contains { $0.id == sourceA.id }, "placeholder uses a distinct id")
+check(pRight[2].tiles == lower.tiles, "unrelated lower block unchanged in preview")
+let cRight = BoardLayout.commitTileDrag(trio, tileID: sourceA.id, from: left.id,
+                                        translation: .zero, ghostCenter: rightGhost, columnWidth1: cw.0, columnWidth2: cw.1)
+assertBlockInvariants(cRight, "cross commit")
+check(!cRight[0].tiles.contains { $0.id == sourceA.id }, "commit removes the tile from the source block")
+check(cRight[1].tiles.contains { $0.id == sourceA.id }, "commit inserts the tile into the target block")
+check(pos(cRight[1].tiles)["A"] == "0,0", "cross commit lands near the ghost: \(pos(cRight[1].tiles))")
+check(cRight[1].tiles.allSatisfy { $0.id != pid }, "placeholder is not persisted")
+
+// ghost centre over the lower group in the same column -> target is the lower group
+let lowerGhost = CGPoint(x: 100, y: 300)
+check(BoardLayout.tileDragTarget(trio, sourceBlockID: left.id, ghostCenter: lowerGhost, columnWidth1: cw.0, columnWidth2: cw.1) == lower.id,
+      "ghost over lower block targets it")
+let pLower = BoardLayout.previewTileDrag(trio, tileID: sourceA.id, placeholderID: pid, from: left.id,
+                                         translation: .zero, ghostCenter: lowerGhost, columnWidth1: cw.0, columnWidth2: cw.1)
+assertBlockInvariants(pLower, "lower preview")
+check(pLower[2].tiles.contains { $0.id == pid }, "lower block shows the landing placeholder")
+check(pLower[1].tiles == right.tiles, "other column untouched")
+let cLower = BoardLayout.commitTileDrag(trio, tileID: sourceA.id, from: left.id,
+                                        translation: .zero, ghostCenter: lowerGhost, columnWidth1: cw.0, columnWidth2: cw.1)
+assertBlockInvariants(cLower, "lower commit")
+check(!cLower[0].tiles.contains { $0.id == sourceA.id }, "lower commit removes from source")
+check(cLower[2].tiles.contains { $0.id == sourceA.id }, "lower commit inserts into lower")
+
+// ghost still over the source block -> same-block previewDrag semantics
+let inSource = CGPoint(x: 74, y: 166)   // original centre (74, 96) + 70 down
+check(BoardLayout.tileDragTarget(trio, sourceBlockID: left.id, ghostCenter: inSource, columnWidth1: cw.0, columnWidth2: cw.1) == left.id,
+      "ghost inside source stays in source")
+let pSame = BoardLayout.previewTileDrag(trio, tileID: sourceA.id, placeholderID: pid, from: left.id,
+                                        translation: CGSize(width: 0, height: 70), ghostCenter: inSource,
+                                        columnWidth1: cw.0, columnWidth2: cw.1)
+let pSameExpected = [Block(tiles: BoardLayout.previewDrag(left, draggedID: sourceA.id, translation: CGSize(width: 0, height: 70), width: 6)), right, lower]
+check(pos(pSame[0].tiles) == pos(pSameExpected[0].tiles), "same-block preview matches previewDrag: \(pos(pSame[0].tiles))")
+check(pSame[1].tiles == right.tiles && pSame[2].tiles == lower.tiles, "same-block preview leaves other blocks alone")
+
+// ghost in empty space below everything -> stays in the source group (can expand it)
+let emptyGhost = CGPoint(x: 100, y: 700)
+check(BoardLayout.tileDragTarget(trio, sourceBlockID: left.id, ghostCenter: emptyGhost, columnWidth1: cw.0, columnWidth2: cw.1) == left.id,
+      "empty space keeps source target")
+
 print("checks: \(checks), failures: \(failures)")
 exit(failures == 0 ? 0 : 1)
