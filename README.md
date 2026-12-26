@@ -8,7 +8,7 @@
 
 [下载 Apple Silicon 版](https://github.com/onceSS/TilePad/raw/refs/heads/main/dist/TilePad-macOS-arm64.zip) · macOS 14 或更高版本
 
-<img src="docs/images/tilepad-macos.png" width="820" alt="TilePad 主界面，左侧为按字母排列的应用列表，右侧为可拖动的磁贴">
+<img src="docs/images/tilepad-macos.png" width="820" alt="TilePad 主界面（浅色主题）：左侧为应用列表与“最近添加”，右侧为可拖动的磁贴分组">
 
 </div>
 
