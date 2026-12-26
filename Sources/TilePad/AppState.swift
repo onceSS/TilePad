@@ -441,5 +441,61 @@ final class AppState: ObservableObject {
         persist()
     }
 
+    // MARK: 备份 / 恢复
+
+    /// 把「设置页的全部配置 + 当前磁贴布局」写入指定目录里的一个 JSON 文件。
+    func backup(to directory: URL) throws -> URL {
+        let config = TilePadConfig(appearance: appearance, tileCorner: tileCorner,
+                                   windowStyle: windowStyle, columnWidth1: columnWidth1,
+                                   columnWidth2: columnWidth2, layout: layout)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(config)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let url = directory.appendingPathComponent("TilePad-备份-\(formatter.string(from: Date())).json")
+        try data.write(to: url, options: .atomic)
+        TileLog.info("backup", "saved config to \(url.path) (\(data.count) bytes)")
+        return url
+    }
+
+    /// 从同一个备份文件恢复设置页配置与磁贴布局。
+    @discardableResult
+    func restore(from url: URL) throws -> Bool {
+        let data = try Data(contentsOf: url)
+        let config: TilePadConfig
+        do {
+            config = try JSONDecoder().decode(TilePadConfig.self, from: data)
+        } catch {
+            throw TilePadBackupError.invalidFile
+        }
+        guard config.version == 1 else { throw TilePadBackupError.unsupportedVersion }
+        let newAppearance = ["system", "light", "dark"].contains(config.appearance) ? config.appearance : "system"
+        let newCorner = ["none", "small", "large"].contains(config.tileCorner) ? config.tileCorner : "small"
+        let newStyle = ["rounded", "square"].contains(config.windowStyle) ? config.windowStyle : "square"
+        let cw1 = clampColumn(config.columnWidth1)
+        let cw2 = clampColumn(config.columnWidth2)
+        var blocks: [Block] = []
+        for b in config.layout.blocks {
+            let column = min(max(0, b.column), 1)
+            let tiles = BoardLayout.resolved(b.tiles, width: column == 0 ? cw1 : cw2)
+            guard !tiles.isEmpty else { continue }
+            blocks.append(Block(id: b.id, tiles: tiles, column: column))
+        }
+        // 先应用设置（列宽会 clamp 旧布局），再换上新布局并落盘。
+        appearance = newAppearance
+        tileCorner = newCorner
+        windowStyle = newStyle
+        columnWidth1 = cw1
+        columnWidth2 = cw2
+        layout = Layout(blocks: blocks)
+        persist()
+        AppDelegate.shared?.applyWindowStyle()
+        AppDelegate.shared?.centerWindow()
+        TileLog.info("backup", "restored from \(url.lastPathComponent): blocks=\(blocks.count) tiles=\(blocks.reduce(0) { $0 + $1.tiles.count }) appearance=\(appearance) corner=\(tileCorner) style=\(windowStyle) widths=\(columnWidth1)/\(columnWidth2)")
+        return true
+    }
+
     func persist() { store.save(layout) }
 }

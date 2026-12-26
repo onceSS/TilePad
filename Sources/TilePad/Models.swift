@@ -62,8 +62,31 @@ struct Block: Identifiable, Codable, Equatable {
     }
 }
 
-struct Layout: Codable {
+struct Layout: Codable, Equatable {
     var blocks: [Block] = []
+}
+
+/// 备份文件的内容：设置页的全部配置 + 当前磁贴布局，放在同一个 JSON 配置文件里。
+struct TilePadConfig: Codable, Equatable {
+    var version: Int = 1
+    var appearance: String
+    var tileCorner: String
+    var windowStyle: String
+    var columnWidth1: Int
+    var columnWidth2: Int
+    var layout: Layout
+}
+
+enum TilePadBackupError: LocalizedError {
+    case invalidFile
+    case unsupportedVersion
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidFile: return "备份文件格式不正确"
+        case .unsupportedVersion: return "备份文件版本不受支持"
+        }
+    }
 }
 
 final class LayoutStore {

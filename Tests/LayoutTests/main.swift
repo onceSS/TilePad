@@ -225,5 +225,26 @@ let emptyGhost = CGPoint(x: 100, y: 700)
 check(BoardLayout.tileDragTarget(trio, sourceBlockID: left.id, ghostCenter: emptyGhost, columnWidth1: cw.0, columnWidth2: cw.1) == left.id,
       "empty space keeps source target")
 
+// 11. 备份配置文件：设置页配置 + 磁贴布局在同一个 JSON 里
+let backupCfg = TilePadConfig(appearance: "light", tileCorner: "none", windowStyle: "rounded",
+                              columnWidth1: 6, columnWidth2: 6, layout: Layout(blocks: trio))
+let enc = JSONEncoder()
+enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+let backupData = (try? enc.encode(backupCfg)) ?? Data()
+check(!backupData.isEmpty, "backup config encodes")
+let decodedCfg = try? JSONDecoder().decode(TilePadConfig.self, from: backupData)
+check(decodedCfg == backupCfg, "backup config roundtrip")
+check(decodedCfg?.layout == backupCfg.layout, "backup config keeps layout")
+check(decodedCfg?.appearance == "light" && decodedCfg?.tileCorner == "none"
+      && decodedCfg?.windowStyle == "rounded" && decodedCfg?.columnWidth1 == 6
+      && decodedCfg?.columnWidth2 == 6, "backup config keeps settings")
+check(decodedCfg?.version == 1, "backup config version")
+do {
+    _ = try JSONDecoder().decode(TilePadConfig.self, from: Data("{\"blocks\":[]}".utf8))
+    check(false, "incomplete backup config rejected")
+} catch {
+    check(true, "incomplete backup config rejected")
+}
+
 print("checks: \(checks), failures: \(failures)")
 exit(failures == 0 ? 0 : 1)
