@@ -51,9 +51,6 @@ struct BoardPane: View {
     @State private var draggedBlockID: UUID?
     @State private var blockDragTranslation: CGSize = .zero
 
-    /// Flow (board content) origin in root coordinates: sidebar 320 + board padding.
-    private let boardOriginInRoot = CGPoint(x: 320 + Grid.boardPadding, y: Grid.boardPadding)
-
     var body: some View {
         rightBoard
             .overlay {
@@ -84,9 +81,6 @@ struct BoardPane: View {
 
     // MARK: 全局预览布局
 
-    /// The blocks that should currently be drawn: either the persisted layout or a live
-    /// preview of a tile drag (within or across groups), a group drag, or an app being
-    /// dragged in from the sidebar.
     /// Sidebar drag target, or nil when the pointer is outside the board or the app is
     /// already pinned (dragging a pinned app from the sidebar is a no-op).
     private func sidebarTarget() -> SidebarDropTarget? {
@@ -94,6 +88,9 @@ struct BoardPane: View {
         return state.sidebarDropTarget(rootLocation: drag.location)
     }
 
+    /// The blocks that should currently be drawn: either the persisted layout or a live
+    /// preview of a tile drag (within or across groups), a group drag, or an app being
+    /// dragged in from the sidebar.
     private func previewBlocks() -> [Block] {
         if let drag = sidebarDrag.drag, let target = sidebarTarget() {
             return state.previewInsertion(drag.app, into: target.blockID, newBlockID: drag.newBlockID,
@@ -168,6 +165,14 @@ struct BoardPane: View {
         .frame(width: width, height: max(totalH, viewport), alignment: .topLeading)
         .contentShape(Rectangle())
         .coordinateSpace(name: "flow")
+        .background(BoardFlowObserver { origin in
+            // Track where the (scrollable) flow content starts in root coordinates. The
+            // ghost overlay and sidebar hit-testing work in root space, so they must
+            // include the board's scroll offset.
+            if state.boardFlowOriginInRoot != origin {
+                state.boardFlowOriginInRoot = origin
+            }
+        })
         .padding(Grid.boardPadding)
     }
 
@@ -223,8 +228,9 @@ struct BoardPane: View {
                                                          columnWidth1: state.columnWidth1,
                                                          columnWidth2: state.columnWidth2)
                 if let p = places.first(where: { $0.block.id == block.id }) {
-                    let origin = CGPoint(x: p.frame.origin.x + v.translation.width + boardOriginInRoot.x,
-                                         y: p.frame.origin.y + v.translation.height + boardOriginInRoot.y)
+                    let flowOrigin = state.boardFlowOriginInRoot
+                    let origin = CGPoint(x: p.frame.origin.x + v.translation.width + flowOrigin.x,
+                                         y: p.frame.origin.y + v.translation.height + flowOrigin.y)
                     let next = BlockDragOverlay(block: block, origin: origin,
                                                 tileCornerRadius: state.tileCornerRadius)
                     if boardDragOverlay.block != next { boardDragOverlay.block = next }
@@ -324,7 +330,8 @@ struct BoardPane: View {
 
     /// Mirrors the dragged tile into the root-level ghost layer (above the sidebar).
     private func publishTileGhost(_ tile: Tile, centerFlow: CGPoint) {
-        let center = CGPoint(x: centerFlow.x + boardOriginInRoot.x, y: centerFlow.y + boardOriginInRoot.y)
+        let flowOrigin = state.boardFlowOriginInRoot
+        let center = CGPoint(x: centerFlow.x + flowOrigin.x, y: centerFlow.y + flowOrigin.y)
         let next = TileDragOverlay(tile: tile, center: center, cornerRadius: state.tileCornerRadius)
         if boardDragOverlay.tile != next { boardDragOverlay.tile = next }
     }

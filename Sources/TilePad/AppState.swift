@@ -8,6 +8,10 @@ final class AppState: ObservableObject {
     static let recentDays = 7
 
     @Published var layout: Layout
+    /// Origin of the board's "flow" coordinate space in root (window content) coordinates.
+    /// Updated by the board as it scrolls/resizes; converts pointer positions between the
+    /// root space (sidebar gestures, ghost overlay) and the board's content space.
+    var boardFlowOriginInRoot = CGPoint(x: 320 + Grid.boardPadding, y: Grid.boardPadding)
     @Published var apps: [DiscoveredApp] = []
     @Published var groupedApps: [(letter: String, apps: [DiscoveredApp])] = []
     /// Newly installed apps, newest first (shown at the top of the sidebar).
@@ -294,8 +298,9 @@ final class AppState: ObservableObject {
            let size = win.contentView?.bounds.size {
             guard rootLocation.x <= size.width, rootLocation.y >= 0, rootLocation.y <= size.height else { return nil }
         }
-        let point = CGPoint(x: rootLocation.x - 320 - Grid.boardPadding,
-                            y: rootLocation.y - Grid.boardPadding)
+        let origin = boardFlowOriginInRoot
+        let point = CGPoint(x: rootLocation.x - origin.x,
+                            y: rootLocation.y - origin.y)
         return sidebarDropTarget(flowPoint: point)
     }
 
