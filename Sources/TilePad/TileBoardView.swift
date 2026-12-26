@@ -94,7 +94,8 @@ struct BoardPane: View {
     private func previewBlocks() -> [Block] {
         if let drag = sidebarDrag.drag, let target = sidebarTarget() {
             return state.previewInsertion(drag.app, into: target.blockID, newBlockID: drag.newBlockID,
-                                          column: target.column, canvasPoint: target.canvasPoint, tileID: drag.tileID)
+                                          column: target.column, canvasPoint: target.canvasPoint,
+                                          tileID: drag.tileID, placeholder: true)
         }
         if let bid = draggedBlockID {
             let (col, idx) = blockTarget(blockID: bid, translation: blockDragTranslation)

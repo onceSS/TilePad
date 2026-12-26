@@ -295,9 +295,12 @@ struct AppRowView: View {
             .onChanged { value in
                 if !dragging { dragging = true }
                 sidebarDrag.update(app: app, location: value.location)
+                // 已在磁贴里：显示禁止光标（ghost 同时显示 🚫 / “已在磁贴中”）。
+                (state.onBoardPaths.contains(app.path) ? NSCursor.operationNotAllowed : NSCursor.arrow).set()
             }
             .onEnded { value in
                 dragging = false
+                NSCursor.arrow.set()
                 let finished = sidebarDrag.finish(app: app, location: value.location)
                 if let finished { state.commitSidebarDrag(finished) }
             }

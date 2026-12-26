@@ -341,17 +341,25 @@ final class AppState: ObservableObject {
             TileLog.info("drop", "sidebar drag of \"\(drag.app.name)\" cancelled outside board")
             return
         }
-        guard !onBoardPaths.contains(drag.app.path) else { return }
+        guard !onBoardPaths.contains(drag.app.path) else {
+            TileLog.info("drop", "sidebar drag of \"\(drag.app.name)\" ignored: already on board")
+            return
+        }
         _ = commitInsertion(drag.app, into: target.blockID, newBlockID: drag.newBlockID,
                             column: target.column, canvasPoint: target.canvasPoint, tileID: drag.tileID)
     }
 
     /// 侧边栏拖入：实时预览。`blockID == nil` 表示在目标列末尾新建一个分组。
+    ///
+    /// `placeholder == true` draws the landing slot as an outline only (the floating tile
+    /// ghost is the only real tile under the pointer while dragging). Commit passes
+    /// `placeholder == false` so the persisted tile gets its real `tileID`.
     func previewInsertion(_ app: DiscoveredApp, into blockID: UUID?, newBlockID: UUID, column: Int,
-                          canvasPoint: CGPoint, tileID: UUID) -> [Block] {
+                          canvasPoint: CGPoint, tileID: UUID, placeholder: Bool = false) -> [Block] {
         guard !onBoardPaths.contains(app.path) else { return layout.blocks }
         var blocks = layout.blocks
-        let tile = Tile(id: tileID, name: app.name, path: app.path, bundleID: app.bundleID,
+        let tile = Tile(id: placeholder ? Tile.previewPlaceholderID : tileID,
+                        name: app.name, path: app.path, bundleID: app.bundleID,
                         size: .medium, col: 0, row: 0)
         if let bid = blockID, let i = blocks.firstIndex(where: { $0.id == bid }) {
             blocks[i].tiles = BoardLayout.inserting(tile, into: blocks[i], canvasPoint: canvasPoint,
