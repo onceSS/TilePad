@@ -23,4 +23,4 @@ jobs:
           cp dist/TilePad-macOS-arm64.zip "$app"
           unzip -tq "$app"
           git archive --format=zip --prefix="TilePad-$version/" -o "$src" HEAD -- . ':!dist'
-          gh release create "v$version" "$src" "$app" --target "$GITHUB_SHA" --title "TilePad $version" --notes "macOS 14+ · Apple Silicon"
+          gh release create "v$version" "$src" "$app" --target "$GITHUB_SHA" --title "TilePad $version" --notes-file RELEASE_NOTES.md
